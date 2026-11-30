@@ -11,16 +11,19 @@ export const AuditLogTab: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [actionFilter, setActionFilter] = useState<string>('ALL');
 
-  const resolveActorInfo = (rawActor: string) => {
-    const trimmed = (rawActor || '').trim();
+  const safeText = (value: unknown): string => (value == null ? '' : String(value));
+
+  const resolveActorInfo = (rawActor: unknown) => {
+    const trimmed = safeText(rawActor).trim();
     const match = trimmed.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
     if (match) {
       return { name: match[1].trim(), code: match[2].trim() };
     }
-    const matchedEmp = employees.find(
+    const lowerTrimmed = trimmed.toLowerCase();
+    const matchedEmp = (employees || []).find(
       (e) =>
-        e.tenNhanVien.trim().toLowerCase() === trimmed.toLowerCase() ||
-        e.maNhanVien.trim().toLowerCase() === trimmed.toLowerCase()
+        safeText(e?.tenNhanVien).trim().toLowerCase() === lowerTrimmed ||
+        safeText(e?.maNhanVien).trim().toLowerCase() === lowerTrimmed
     );
     return {
       name: matchedEmp?.tenNhanVien || trimmed,
@@ -28,17 +31,20 @@ export const AuditLogTab: React.FC = () => {
     };
   };
 
-  const filteredLogs = auditLogs.filter((log) => {
+  const filteredLogs = (auditLogs || []).filter((log) => {
+    if (!log) return false;
     const actor = resolveActorInfo(log.nguoiThaoTac);
     const q = searchTerm.trim().toLowerCase();
     const matchSearch =
       !q ||
-      log.nguoiThaoTac.toLowerCase().includes(q) ||
-      actor.name.toLowerCase().includes(q) ||
-      actor.code.toLowerCase().includes(q) ||
-      log.chucNang.toLowerCase().includes(q) ||
-      log.doiTuong.toLowerCase().includes(q) ||
-      log.chiTietNoiDung.toLowerCase().includes(q);
+      safeText(log.nguoiThaoTac).toLowerCase().includes(q) ||
+      safeText(actor.name).toLowerCase().includes(q) ||
+      safeText(actor.code).toLowerCase().includes(q) ||
+      safeText(log.chucNang).toLowerCase().includes(q) ||
+      safeText(log.doiTuong).toLowerCase().includes(q) ||
+      safeText(log.chiTietNoiDung).toLowerCase().includes(q) ||
+      safeText(log.hanhDong).toLowerCase().includes(q) ||
+      safeText(log.thoiGian).toLowerCase().includes(q);
 
     const matchAction = actionFilter === 'ALL' || log.hanhDong === actionFilter;
 
@@ -55,16 +61,17 @@ export const AuditLogTab: React.FC = () => {
       'Đối tượng',
       'Chi tiết nội dung',
     ];
+    const escapeCsv = (val: unknown) => `"${safeText(val).replace(/"/g, '""')}"`;
     const rows = filteredLogs.map((l) => {
       const actor = resolveActorInfo(l.nguoiThaoTac);
       return [
-        `"${l.thoiGian}"`,
-        `"${actor.code}"`,
-        `"${actor.name}"`,
-        `"${l.hanhDong}"`,
-        `"${l.chucNang}"`,
-        `"${l.doiTuong}"`,
-        `"${l.chiTietNoiDung.replace(/"/g, '""')}"`,
+        escapeCsv(l.thoiGian),
+        escapeCsv(actor.code),
+        escapeCsv(actor.name),
+        escapeCsv(l.hanhDong),
+        escapeCsv(l.chucNang),
+        escapeCsv(l.doiTuong),
+        escapeCsv(l.chiTietNoiDung),
       ];
     });
     const csvContent = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');

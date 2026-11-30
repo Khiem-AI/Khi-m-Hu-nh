@@ -28,6 +28,7 @@ Tài liệu này hướng dẫn chi tiết cấu trúc mã nguồn mới nhất,
 #### Dữ liệu mẫu (`src/data`)
 - `src/data/equipment_parsed.json`: Dữ liệu danh sách thiết bị gốc đã chuẩn hóa JSON
 - `src/data/initialData.ts`: Dữ liệu mẫu ban đầu (Thiết bị, Nhân viên, Vật tư, Dự án, Kiểm định, Dụng cụ, Công việc đầu ngày...)
+- `src/data/utilityAndCompressorData.ts`: Module mới được phát hiện tự động trong mã nguồn
 
 #### State & Context (`src/context`)
 - `src/context/CMMSContext.tsx`: State trung tâm, LocalStorage, Firestore sync, đăng nhập, phân quyền, Email/Web Notification & Sao lưu
@@ -43,6 +44,7 @@ Tài liệu này hướng dẫn chi tiết cấu trúc mã nguồn mới nhất,
 - `src/utils/firestoreSync.ts`: Sanitizer payload, đồng bộ snapshot & real-time listener với Cloud Firestore
 - `src/utils/gmailAuth.ts`: Xác thực OAuth phía client để gửi email qua Gmail API
 - `src/utils/imageUtils.tsx`: Xử lý ảnh Google Drive, nén ảnh chụp và ảnh dự phòng
+- `src/utils/utilityCompressorCsv.ts`: Module mới được phát hiện tự động trong mã nguồn
 
 #### Layout & Modals (`src/components`)
 - `src/components/BackupDataModal.tsx`: Trung tâm Sao lưu JSON/Excel/Google Drive & Khôi phục (ID1460 / Owner)
@@ -74,6 +76,7 @@ Tài liệu này hướng dẫn chi tiết cấu trúc mã nguồn mới nhất,
 
 #### Biểu đồ Dashboard (`src/components/dashboard`)
 - `src/components/dashboard/MaintenanceD3Summary.tsx`: Biểu đồ D3 phân tích quá hạn & lịch trọng điểm trên Dashboard
+- `src/components/dashboard/MonthlyTicketsMaintenanceChart.tsx`: Module mới được phát hiện tự động trong mã nguồn
 
 #### Phân hệ Năng lượng (`src/components/energy`)
 - `src/components/energy/DailyPowerModal.tsx`: Nhập liệu chỉ số điện hàng ngày
@@ -85,10 +88,12 @@ Tài liệu này hướng dẫn chi tiết cấu trúc mã nguồn mới nhất,
 - `src/components/energy/TariffConfigModal.tsx`: Cấu hình đơn giá điện EVN, Solar, Nước & tỷ giá USD
 - `src/components/energy/WaterCompareDashboard.tsx`: Dashboard phân tích & so sánh tiêu thụ nước theo kỳ
 - `src/components/energy/WaterRecordingModal.tsx`: Nhập liệu chỉ số nước tháng
+- `src/components/energy/ZoneEnergyAnalysisSection.tsx`: Module mới được phát hiện tự động trong mã nguồn
 
 #### Các Tab chức năng (`src/components/tabs`)
 - `src/components/tabs/AdminDashboardTab.tsx`: Dashboard Admin D3: OEE, MTBF, MTTR & tỷ lệ PM/CM (Chỉ Admin)
 - `src/components/tabs/AuditLogTab.tsx`: Nhật ký tác động toàn hệ thống (hiển thị chính xác ID & tên tài khoản, xuất CSV)
+- `src/components/tabs/CompressorRuntimeTab.tsx`: Module mới được phát hiện tự động trong mã nguồn
 - `src/components/tabs/CostTab.tsx`: Quản lý chi phí & Phân tích dự báo ngân sách 6 tháng tới (ẩn với KTV)
 - `src/components/tabs/DashboardTab.tsx`: Tổng quan O&M, KPI, công việc của tôi, lịch 30 ngày & nút Download CSV (ẩn với Kỹ thuật viên)
 - `src/components/tabs/DocumentsTab.tsx`: Tra cứu tài liệu SOP, File & Checklist tương tác (ẩn xóa với KTV)
@@ -98,6 +103,7 @@ Tài liệu này hướng dẫn chi tiết cấu trúc mã nguồn mới nhất,
 - `src/components/tabs/EnergyTab.tsx`: Giám sát & phân tích năng lượng Điện - Nước
 - `src/components/tabs/EquipmentTab.tsx`: Danh mục máy móc thiết bị & QR Code (Kỹ thuật viên chỉ sửa, không xóa)
 - `src/components/tabs/MaintenanceTab.tsx`: Kế hoạch định kỳ (KTV chỉ xem), Lịch sử (Bảo trì vs Sửa chữa), Lịch kéo thả & Xuất Excel
+- `src/components/tabs/MonthlyBoardReportTab.tsx`: Module mới được phát hiện tự động trong mã nguồn
 - `src/components/tabs/MorningChecksTab.tsx`: Công việc đầu ngày: phân quyền kiểm tra Vòng trong, Vòng Ngoài, Phòng Utility & ghi nhận báo cáo
 - `src/components/tabs/MyTasksTab.tsx`: Danh sách công việc được giao cho tài khoản đang đăng nhập
 - `src/components/tabs/ProfileTab.tsx`: Hồ sơ cá nhân, phép năm & đổi mật khẩu
@@ -106,6 +112,7 @@ Tài liệu này hướng dẫn chi tiết cấu trúc mã nguồn mới nhất,
 - `src/components/tabs/SparePartsTab.tsx`: Kho phụ tùng & Nhật ký xuất nhập kho (ẩn giá & xóa với KTV)
 - `src/components/tabs/TicketsTab.tsx`: Quản lý Tickets sự cố & sửa chữa (KTV chỉ sửa, không xóa)
 - `src/components/tabs/ToolsManagementTab.tsx`: Quản lý Dụng cụ & Đồ nghề, sổ Mượn/Trả & hạn hiệu chuẩn (KTV chỉ sửa, không xóa)
+- `src/components/tabs/UtilityConnectivityTab.tsx`: Module mới được phát hiện tự động trong mã nguồn
 
 #### Scripts tự động hóa (`scripts`)
 - `scripts/build_real_cmms_data.py`: Script Python tạo dữ liệu thiết bị & lịch sử thực tế từ CSV
@@ -132,10 +139,13 @@ Tài liệu này hướng dẫn chi tiết cấu trúc mã nguồn mới nhất,
 | :--- | :--- | :--- | :--- |
 | `dashboard` | Tổng Quan O&M | `DashboardTab` | `src/components/tabs/DashboardTab.tsx` |
 | `admin_dashboard` | Dashboard Admin | `AdminDashboardTab` | `src/components/tabs/AdminDashboardTab.tsx` |
+| `monthly_report` | Báo Cáo Tháng | `MonthlyBoardReportTab` | `src/components/tabs/MonthlyBoardReportTab.tsx` |
 | `my_tasks` | Việc Được Giao | `MyTasksTab` | `src/components/tabs/MyTasksTab.tsx` |
 | `morning_checks` | Công Việc Đầu Ngày | `MorningChecksTab` | `src/components/tabs/MorningChecksTab.tsx` |
 | `profile` | Hồ Sơ Cá Nhân | `ProfileTab` | `src/components/tabs/ProfileTab.tsx` |
 | `equipment` | Danh Sách Thiết Bị | `EquipmentTab` | `src/components/tabs/EquipmentTab.tsx` |
+| `utility_connectivity` | Đấu Nối Utility | `UtilityConnectivityTab` | `src/components/tabs/UtilityConnectivityTab.tsx` |
+| `compressor_runtime` | Giờ Chạy MNK | `CompressorRuntimeTab` | `src/components/tabs/CompressorRuntimeTab.tsx` |
 | `maintenance` | Kế Hoạch & Lịch Sử | `MaintenanceTab` | `src/components/tabs/MaintenanceTab.tsx` |
 | `inspection_calibration` | Kiểm Định & Hiệu Chuẩn | `SafetyInspectionTab` | `src/components/tabs/SafetyInspectionTab.tsx` |
 | `tools` | Dụng Cụ & Đồ Nghề | `ToolsManagementTab` | `src/components/tabs/ToolsManagementTab.tsx` |

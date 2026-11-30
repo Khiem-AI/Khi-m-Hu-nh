@@ -10,36 +10,39 @@ Tài liệu này hướng dẫn chi tiết cách vận hành toàn bộ các ph�
 
 <!-- AUTO-SYNC:SYSTEM-SNAPSHOT:START -->
 - **Phiên bản dữ liệu (`CMMS_DATA_VERSION`)**: `v18_calendar_dnd_inspection_tools`
-- **Số liệu mẫu tích hợp sẵn**: 131 thiết bị · 131 kế hoạch bảo trì · 115 biên bản lịch sử · 8 hồ sơ kiểm định/hiệu chuẩn · 8 bộ dụng cụ & đồ nghề · 4 dự án kỹ thuật · 56 mã phụ tùng · 6 tài liệu SOP/Checklist · 3 phiếu công việc đầu ngày · 8 nhân sự.
+- **Số liệu mẫu tích hợp sẵn**: 131 thiết bị · 131 kế hoạch bảo trì · 115 biên bản lịch sử · 0 hồ sơ kiểm định/hiệu chuẩn · 8 bộ dụng cụ & đồ nghề · 4 dự án kỹ thuật · 56 mã phụ tùng · 6 tài liệu SOP/Checklist · 3 phiếu công việc đầu ngày · 8 nhân sự.
 - **Tài khoản quản lý & quản trị mẫu**: `ID1460` (Khiem Huynh — Admin).
 <!-- AUTO-SYNC:SYSTEM-SNAPSHOT:END -->
 
 ### Danh Mục Toàn Bộ Phân Hệ (Tự Động Đồng Bộ)
 
 <!-- AUTO-SYNC:MENU-CATALOG:START -->
-> *Bảng này được script `scripts/syncDocs.ts` tự động sinh từ `APP_VIEW_OPTIONS` & `UI_TEXTS` (19 phân hệ đang hoạt động).*
+> *Bảng này được script `scripts/syncDocs.ts` tự động sinh từ `APP_VIEW_OPTIONS` & `UI_TEXTS` (22 phân hệ đang hoạt động).*
 
 | STT | Mã View (`id`) | Tên Menu Hiển Thị | Chức Năng Chính | Phạm Vi Truy Cập | Component |
 | :---: | :--- | :--- | :--- | :--- | :--- |
 | 1 | `dashboard` | **Tổng Quan O&M** | Bảng điều hành nhà máy | Tất cả nhân sự (tùy chỉnh theo View) | `DashboardTab` |
 | 2 | `admin_dashboard` | **Dashboard Admin** | OEE, MTBF, MTTR & KPI vận hành | Chỉ Admin / Owner (`ID1460`) | `AdminDashboardTab` |
-| 3 | `my_tasks` | **Việc Được Giao** | Nhiệm vụ của tôi | Tất cả nhân sự (tùy chỉnh theo View) | `MyTasksTab` |
-| 4 | `morning_checks` | **Công Việc Đầu Ngày** | Kiểm tra Vòng trong, Vòng Ngoài & Phòng Utility | Tất cả nhân sự (tùy chỉnh theo View) | `MorningChecksTab` |
-| 5 | `profile` | **Hồ Sơ Cá Nhân** | Thông tin & Phép năm | Tất cả nhân sự (tự xem/sửa hồ sơ cá nhân; Admin xem toàn bộ) | `ProfileTab` |
-| 6 | `equipment` | **Danh Sách Thiết Bị** | Máy móc & Mã QR | Tất cả nhân sự (tùy chỉnh theo View) | `EquipmentTab` |
-| 7 | `maintenance` | **Kế Hoạch & Lịch Sử** | Bảo trì định kỳ | Tất cả nhân sự (tùy chỉnh theo View) | `MaintenanceTab` |
-| 8 | `inspection_calibration` | **Kiểm Định & Hiệu Chuẩn** | An toàn, hiệu chuẩn & nhắc hạn | Tất cả nhân sự (tùy chỉnh theo View) | `SafetyInspectionTab` |
-| 9 | `tools` | **Dụng Cụ & Đồ Nghề** | Cấp phát, mượn trả & kiểm kê | Tất cả nhân sự (tùy chỉnh theo View) | `ToolsManagementTab` |
-| 10 | `tickets` | **Quản Lý Tickets** | Yêu cầu & sự cố | Tất cả nhân sự (tùy chỉnh theo View) | `TicketsTab` |
-| 11 | `projects` | **Quản Lý Dự Án** | Tiến độ, WBS, Kanban & Ngân sách | Tất cả nhân sự (tùy chỉnh theo View) | `ProjectsTab` |
-| 12 | `spare_parts` | **Kho Phụ Tùng** | Xuất nhập tồn kho | Tất cả nhân sự (tùy chỉnh theo View) | `SparePartsTab` |
-| 13 | `documents` | **Tra Cứu Tài Liệu** | SOP & Checklist | Tất cả nhân sự (tùy chỉnh theo View) | `DocumentsTab` |
-| 14 | `energy` | **Năng Lượng Điện - Nước** | EVN, Solar & Đồng hồ | Tất cả nhân sự (tùy chỉnh theo View) | `EnergyTab` |
-| 15 | `costs` | **Quản Lý Chi Phí** | Mua sắm & Sửa chữa | Quản lý / Kỹ sư / Admin (ẩn với Kỹ thuật viên & NV vận hành) | `CostTab` |
-| 16 | `employees` | **Nhân Viên & Phân Quyền** | Tài khoản & Chức vụ | Quản lý / Kỹ sư / Admin (hoặc cấp quyền View) | `EmployeesTab` |
-| 17 | `employee_performance` | **Đánh Giá Hiệu Quả NV** | Khối lượng & hiệu suất (Admin) | Chỉ Admin / Owner (`ID1460`) | `EmployeePerformanceTab` |
-| 18 | `logs` | **Nhật Ký Hệ Thống** | Lịch sử thao tác | Quản lý / Kỹ sư / Admin (hoặc cấp quyền View) | `AuditLogTab` |
-| 19 | `email_alerts` | **Thông Báo Email** | Cấu hình thông báo | Quản lý / Kỹ sư / Admin (hoặc cấp quyền View) | `EmailAlertsTab` |
+| 3 | `monthly_report` | **Báo Cáo Tháng** | Tổng hợp KPI & gửi Ban Giám Đốc | Tất cả nhân sự (tùy chỉnh theo View) | `MonthlyBoardReportTab` |
+| 4 | `my_tasks` | **Việc Được Giao** | Nhiệm vụ của tôi | Tất cả nhân sự (tùy chỉnh theo View) | `MyTasksTab` |
+| 5 | `morning_checks` | **Công Việc Đầu Ngày** | Kiểm tra Vòng trong, Vòng Ngoài & Phòng Utility | Tất cả nhân sự (tùy chỉnh theo View) | `MorningChecksTab` |
+| 6 | `profile` | **Hồ Sơ Cá Nhân** | Thông tin & Phép năm | Tất cả nhân sự (tự xem/sửa hồ sơ cá nhân; Admin xem toàn bộ) | `ProfileTab` |
+| 7 | `equipment` | **Danh Sách Thiết Bị** | Máy móc & Mã QR | Tất cả nhân sự (tùy chỉnh theo View) | `EquipmentTab` |
+| 8 | `utility_connectivity` | **Đấu Nối Utility** | Tra cứu nguồn cấp & LOTO thiết bị | Tất cả nhân sự (tùy chỉnh theo View) | `UtilityConnectivityTab` |
+| 9 | `compressor_runtime` | **Giờ Chạy MNK** | Theo dõi giờ chạy & thay vật tư MNK | Tất cả nhân sự (tùy chỉnh theo View) | `CompressorRuntimeTab` |
+| 10 | `maintenance` | **Kế Hoạch & Lịch Sử** | Bảo trì định kỳ | Tất cả nhân sự (tùy chỉnh theo View) | `MaintenanceTab` |
+| 11 | `inspection_calibration` | **Kiểm Định & Hiệu Chuẩn** | An toàn, hiệu chuẩn & nhắc hạn | Tất cả nhân sự (tùy chỉnh theo View) | `SafetyInspectionTab` |
+| 12 | `tools` | **Dụng Cụ & Đồ Nghề** | Cấp phát, mượn trả & kiểm kê | Tất cả nhân sự (tùy chỉnh theo View) | `ToolsManagementTab` |
+| 13 | `tickets` | **Quản Lý Tickets** | Yêu cầu & sự cố | Tất cả nhân sự (tùy chỉnh theo View) | `TicketsTab` |
+| 14 | `projects` | **Quản Lý Dự Án** | Tiến độ, WBS, Kanban & Ngân sách | Tất cả nhân sự (tùy chỉnh theo View) | `ProjectsTab` |
+| 15 | `spare_parts` | **Kho Phụ Tùng** | Xuất nhập tồn kho | Tất cả nhân sự (tùy chỉnh theo View) | `SparePartsTab` |
+| 16 | `documents` | **Tra Cứu Tài Liệu** | SOP & Checklist | Tất cả nhân sự (tùy chỉnh theo View) | `DocumentsTab` |
+| 17 | `energy` | **Năng Lượng Điện - Nước** | EVN, Solar & Đồng hồ | Tất cả nhân sự (tùy chỉnh theo View) | `EnergyTab` |
+| 18 | `costs` | **Quản Lý Chi Phí** | Mua sắm & Sửa chữa | Quản lý / Kỹ sư / Admin (ẩn với Kỹ thuật viên & NV vận hành) | `CostTab` |
+| 19 | `employees` | **Nhân Viên & Phân Quyền** | Tài khoản & Chức vụ | Quản lý / Kỹ sư / Admin (hoặc cấp quyền View) | `EmployeesTab` |
+| 20 | `employee_performance` | **Đánh Giá Hiệu Quả NV** | Khối lượng & hiệu suất (Admin) | Chỉ Admin / Owner (`ID1460`) | `EmployeePerformanceTab` |
+| 21 | `logs` | **Nhật Ký Hệ Thống** | Lịch sử thao tác | Quản lý / Kỹ sư / Admin (hoặc cấp quyền View) | `AuditLogTab` |
+| 22 | `email_alerts` | **Thông Báo Email** | Cấu hình thông báo | Quản lý / Kỹ sư / Admin (hoặc cấp quyền View) | `EmailAlertsTab` |
 <!-- AUTO-SYNC:MENU-CATALOG:END -->
 
 ---
@@ -283,5 +286,8 @@ Phân hệ gồm 3 chế độ xem chuyển đổi ở góc trên:
 ---
 
 <!-- AUTO-SYNC:NEW-FEATURES:START -->
-- Trạng thái đồng bộ: Toàn bộ **19 phân hệ** và **19 module Tab** hiện tại đã có hướng dẫn chi tiết ở các mục trên.
+### Tính Năng Mới Tự Động Phát Hiện
+- **Báo Cáo Tháng** (`monthly_report` · Component `MonthlyBoardReportTab`): Tổng hợp KPI & gửi Ban Giám Đốc *(Phạm vi: Tất cả nhân sự (tùy chỉnh theo View))*
+- **Đấu Nối Utility** (`utility_connectivity` · Component `UtilityConnectivityTab`): Tra cứu nguồn cấp & LOTO thiết bị *(Phạm vi: Tất cả nhân sự (tùy chỉnh theo View))*
+- **Giờ Chạy MNK** (`compressor_runtime` · Component `CompressorRuntimeTab`): Theo dõi giờ chạy & thay vật tư MNK *(Phạm vi: Tất cả nhân sự (tùy chỉnh theo View))*
 <!-- AUTO-SYNC:NEW-FEATURES:END -->
