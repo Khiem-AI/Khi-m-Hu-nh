@@ -51,9 +51,6 @@ export const MaintenanceExecutionModal: React.FC<MaintenanceExecutionModalProps>
   const shouldOpen = isOpen !== undefined ? isOpen : Boolean(propEquipment || initialRecord);
   const allowAssignWork = canAssignWork(currentUser);
 
-  const defaultEngineer =
-    employees.find((e) => e.chucVu === 'Kỹ sư thiết bị')?.tenNhanVien || currentUser.tenNhanVien;
-
   const initialEquipCode =
     initialRecord?.maThietBi || propEquipment?.maThietBi || allEquipment[0]?.maThietBi || '';
   const [selectedCode, setSelectedCode] = useState<string>(initialEquipCode);
@@ -67,14 +64,10 @@ export const MaintenanceExecutionModal: React.FC<MaintenanceExecutionModalProps>
   );
   const [ngayThucHien, setNgayThucHien] = useState(initialRecord?.ngayThucHien || today);
   const [nguoiThucHien, setNguoiThucHien] = useState(
-    initialRecord?.nguoiThucHien ||
-      propEquipment?.nguoiPhuTrach ||
-      (!allowAssignWork ? currentUser.tenNhanVien : '')
+    initialRecord?.nguoiThucHien || propEquipment?.nguoiPhuTrach || currentUser.tenNhanVien
   );
   const [nguoiGiaoViec, setNguoiGiaoViec] = useState(
-    initialRecord?.nguoiGiaoViec ||
-      propEquipment?.nguoiGiaoViec ||
-      (allowAssignWork ? defaultEngineer : '')
+    initialRecord?.nguoiGiaoViec || propEquipment?.nguoiGiaoViec || currentUser.tenNhanVien
   );
   const [moTaCongViec, setMoTaCongViec] = useState(initialRecord?.moTaCongViec || '');
   const [thoiGianDungMay, setThoiGianDungMay] = useState<number>(initialRecord?.thoiGianDungMay ?? 60);
@@ -86,7 +79,7 @@ export const MaintenanceExecutionModal: React.FC<MaintenanceExecutionModalProps>
       'https://images.unsplash.com/photo-1581092160607-ee22621dd758?auto=format&fit=crop&w=600&q=80'
   );
   const [nguoiLapBaoCao, setNguoiLapBaoCao] = useState(
-    initialRecord?.nguoiLapBaoCao || currentUser.tenNhanVien || 'Khiêm Huỳnh'
+    initialRecord?.nguoiLapBaoCao || currentUser.tenNhanVien
   );
   const [chiPhiUocTinh, setChiPhiUocTinh] = useState<number>(initialRecord?.chiPhiUocTinh ?? 0);
   const [sendCompletionEmail, setSendCompletionEmail] = useState<boolean>(Boolean(emailConfig.enabled));
@@ -103,8 +96,8 @@ export const MaintenanceExecutionModal: React.FC<MaintenanceExecutionModalProps>
     const nextKey = initialRecord
       ? `edit:${initialRecord.id}`
       : propEquipment
-      ? `eq:${propEquipment.maThietBi}:${defaultWorkType}`
-      : `new:${defaultWorkType}`;
+      ? `eq:${propEquipment.maThietBi}:${defaultWorkType}:${currentUser.maNhanVien}`
+      : `new:${defaultWorkType}:${currentUser.maNhanVien}`;
     if (initializedKeyRef.current === nextKey) return;
     initializedKeyRef.current = nextKey;
 
@@ -114,21 +107,22 @@ export const MaintenanceExecutionModal: React.FC<MaintenanceExecutionModalProps>
       setSelectedCode(initialRecord.maThietBi);
       setLoaiCongViec(getHistoryWorkType(initialRecord));
       setNgayThucHien(initialRecord.ngayThucHien);
-      setNguoiThucHien(initialRecord.nguoiThucHien || (!allowAssignWork ? currentUser.tenNhanVien : ''));
-      setNguoiGiaoViec(initialRecord.nguoiGiaoViec || (allowAssignWork ? defaultEngineer : ''));
+      setNguoiThucHien(initialRecord.nguoiThucHien || currentUser.tenNhanVien);
+      setNguoiGiaoViec(initialRecord.nguoiGiaoViec || currentUser.tenNhanVien);
       setMoTaCongViec(initialRecord.moTaCongViec);
       setThoiGianDungMay(initialRecord.thoiGianDungMay);
       setKetQua(initialRecord.ketQua);
       setAnhTruocXuLy(initialRecord.anhTruocXuLy || '');
       setHinhAnh(initialRecord.hinhAnh || '');
-      setNguoiLapBaoCao(initialRecord.nguoiLapBaoCao);
+      setNguoiLapBaoCao(initialRecord.nguoiLapBaoCao || currentUser.tenNhanVien);
       setChiPhiUocTinh(initialRecord.chiPhiUocTinh ?? 0);
     } else if (propEquipment) {
       setSelectedCode(propEquipment.maThietBi);
       setLoaiCongViec(defaultWorkType);
       setNgayThucHien(today);
-      setNguoiThucHien(propEquipment.nguoiPhuTrach || (!allowAssignWork ? currentUser.tenNhanVien : ''));
-      setNguoiGiaoViec(propEquipment.nguoiGiaoViec || (allowAssignWork ? defaultEngineer : ''));
+      setNguoiThucHien(propEquipment.nguoiPhuTrach || currentUser.tenNhanVien);
+      setNguoiGiaoViec(propEquipment.nguoiGiaoViec || currentUser.tenNhanVien);
+      setNguoiLapBaoCao(currentUser.tenNhanVien);
       setMoTaCongViec('');
       setAnhTruocXuLy('');
       setChiPhiUocTinh(0);
@@ -136,13 +130,15 @@ export const MaintenanceExecutionModal: React.FC<MaintenanceExecutionModalProps>
     } else {
       setLoaiCongViec(defaultWorkType);
       setNgayThucHien(today);
-      setNguoiThucHien(!allowAssignWork ? currentUser.tenNhanVien : '');
-      setNguoiGiaoViec(allowAssignWork ? defaultEngineer : '');
+      // Mặc định Người thực hiện, Người giao việc và Người lập báo cáo là user đang đăng nhập
+      setNguoiThucHien(currentUser.tenNhanVien);
+      setNguoiGiaoViec(currentUser.tenNhanVien);
+      setNguoiLapBaoCao(currentUser.tenNhanVien);
       setMoTaCongViec('');
       setAnhTruocXuLy('');
       setChiPhiUocTinh(0);
     }
-  }, [shouldOpen, initialRecord, propEquipment, defaultEngineer, defaultWorkType, allowAssignWork, currentUser.tenNhanVien, emailConfig.enabled, today]);
+  }, [shouldOpen, initialRecord, propEquipment, defaultWorkType, currentUser.maNhanVien, currentUser.tenNhanVien, emailConfig.enabled, today]);
 
   if (!shouldOpen || !activeEquipment) return null;
 
@@ -361,7 +357,7 @@ export const MaintenanceExecutionModal: React.FC<MaintenanceExecutionModalProps>
             </div>
           </div>
 
-          <div className={`grid grid-cols-1 ${allowAssignWork ? 'sm:grid-cols-2' : ''} gap-4`}>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5 text-emerald-400" />
@@ -376,24 +372,21 @@ export const MaintenanceExecutionModal: React.FC<MaintenanceExecutionModalProps>
               />
             </div>
 
-            {allowAssignWork && (
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-300">
-                  Người Giao Việc
-                </label>
-                <select
-                  value={nguoiGiaoViec}
-                  onChange={(e) => setNguoiGiaoViec(e.target.value)}
-                  className="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-medium"
-                >
-                  {employees.map((emp) => (
-                    <option key={emp.maNhanVien} value={emp.tenNhanVien}>
-                      [{emp.maNhanVien}] {emp.tenNhanVien}
-                    </option>
-                  ))}
-                </select>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-300">
+                Người Giao Việc (Tự động)
+              </label>
+              <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-slate-800/80 border border-emerald-500/30 text-sm">
+                <span className="font-semibold text-slate-100 truncate">
+                  {nguoiGiaoViec || currentUser.tenNhanVien}
+                </span>
+                <span className="text-[11px] font-mono text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded border border-emerald-500/30 shrink-0 ml-2">
+                  {(nguoiGiaoViec || currentUser.tenNhanVien) === currentUser.tenNhanVien
+                    ? currentUser.chucVu
+                    : 'Đã giao'}
+                </span>
               </div>
-            )}
+            </div>
           </div>
 
           {allowAssignWork ? (
@@ -402,24 +395,25 @@ export const MaintenanceExecutionModal: React.FC<MaintenanceExecutionModalProps>
               value={nguoiThucHien}
               onChange={(formatted) => {
                 setNguoiThucHien(formatted);
+                if (!isEditMode && !propEquipment?.nguoiGiaoViec) {
+                  setNguoiGiaoViec(currentUser.tenNhanVien);
+                }
                 if (formatted && error) setError('');
               }}
-              label="Người Thực Hiện"
+              label="Người Thực Hiện (Mặc định tài khoản hiện tại)"
               accentColor="emerald"
               required
             />
-          ) : (isEditMode || propEquipment) && (
+          ) : (
             <div className="p-3 rounded-xl bg-slate-800/50 border border-slate-700/70 text-xs text-slate-300 flex flex-wrap items-center justify-between gap-2">
               <span>
                 <span className="text-slate-400">Người thực hiện:</span>{' '}
                 <strong className="text-emerald-300">{nguoiThucHien || currentUser.tenNhanVien}</strong>
               </span>
-              {nguoiGiaoViec && (
-                <span>
-                  <span className="text-slate-400">Người giao việc:</span>{' '}
-                  <strong className="text-slate-200">{nguoiGiaoViec}</strong>
-                </span>
-              )}
+              <span>
+                <span className="text-slate-400">Người giao việc:</span>{' '}
+                <strong className="text-slate-200">{nguoiGiaoViec || currentUser.tenNhanVien}</strong>
+              </span>
             </div>
           )}
 
@@ -510,19 +504,25 @@ export const MaintenanceExecutionModal: React.FC<MaintenanceExecutionModalProps>
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-slate-300">Người Lập Báo Cáo *</label>
-            <select
-              value={nguoiLapBaoCao}
-              onChange={(e) => setNguoiLapBaoCao(e.target.value)}
-              required
-              className="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-medium"
-            >
-              {employees.map((emp) => (
-                <option key={emp.maNhanVien} value={emp.tenNhanVien}>
-                  [{emp.maNhanVien}] {emp.tenNhanVien} - {emp.chucVu}
-                </option>
-              ))}
-            </select>
+            <label className="text-xs font-semibold text-slate-300">
+              Người Lập Báo Cáo Hoàn Thành (Tự động theo tài khoản thao tác)
+            </label>
+            <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-800/90 border border-emerald-500/35 text-sm">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                <span className="font-bold text-slate-100 truncate">
+                  {nguoiLapBaoCao || currentUser.tenNhanVien}
+                </span>
+                <span className="text-xs text-slate-400 shrink-0">
+                  ({!isEditMode || nguoiLapBaoCao === currentUser.tenNhanVien ? currentUser.chucVu : 'Người báo cáo'})
+                </span>
+              </div>
+              <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-700/70 text-cyan-300 font-bold border border-slate-600 shrink-0 ml-2">
+                {!isEditMode || nguoiLapBaoCao === currentUser.tenNhanVien
+                  ? currentUser.maNhanVien
+                  : 'Đã ghi nhận'}
+              </span>
+            </div>
           </div>
 
           {loaiCongViec === 'Bảo trì theo kế hoạch' ? (

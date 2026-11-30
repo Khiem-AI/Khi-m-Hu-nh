@@ -1069,7 +1069,7 @@ export const MaintenanceTab: React.FC<MaintenanceTabProps> = ({
                             </div>
                           </td>
 
-                          <td className="py-3 px-3 text-slate-400 whitespace-nowrap align-top">
+                          <td className="py-3 px-3 text-emerald-300 font-semibold whitespace-nowrap align-top">
                             {item.nguoiLapBaoCao}
                           </td>
 
@@ -1246,8 +1246,10 @@ export const MaintenanceTab: React.FC<MaintenanceTabProps> = ({
                             Dừng {item.thoiGianDungMay}p
                           </span>
                         </div>
-                        <div className="flex items-center gap-1.5 text-slate-500 truncate">
-                          <span>Báo cáo: {item.nguoiLapBaoCao}</span>
+                        <div className="flex items-center gap-1.5 text-slate-400 truncate">
+                          <span className="text-emerald-300 font-semibold">
+                            Báo cáo hoàn thành: {item.nguoiLapBaoCao}
+                          </span>
                           {showCosts && item.chiPhiUocTinh ? (
                             <>
                               <span aria-hidden="true">·</span>

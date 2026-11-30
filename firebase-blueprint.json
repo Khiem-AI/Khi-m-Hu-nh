@@ -119,6 +119,8 @@
         "maThietBi": { "type": "string", "maxLength": 80 },
         "ketQua": { "type": "string", "maxLength": 2000 },
         "ngayHoanThanh": { "type": "string", "maxLength": 32 },
+        "nguoiHoanThanh": { "type": "string", "maxLength": 160 },
+        "thoiGianHoanThanh": { "type": "string", "maxLength": 40 },
         "anhTruocXuLy": { "type": "string", "maxLength": 450000 },
         "anhSauXuLy": { "type": "string", "maxLength": 450000 },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },

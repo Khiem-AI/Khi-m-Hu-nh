@@ -88,7 +88,8 @@ export const WorkAssignmentModal: React.FC<WorkAssignmentModalProps> = ({
     initializedKeyRef.current = nextKey;
 
     const initialAssignee = currentAssignee || '';
-    const initialAssigner = currentAssigner || currentUser.tenNhanVien || '';
+    // Rule 1: Người giao việc luôn là tài khoản đang đăng nhập thực hiện giao việc (Admin / Kỹ sư thiết bị / Giám đốc)
+    const initialAssigner = currentUser.tenNhanVien || currentAssigner || '';
     setAssigneeName(initialAssignee);
     setAssignerName(initialAssigner);
     const details = resolveAssigneeEmailDetails(
@@ -439,24 +440,20 @@ export const WorkAssignmentModal: React.FC<WorkAssignmentModalProps> = ({
 
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-slate-300 block">
-              {UI_TEXTS.workAssignment.assignerLabel} *
+              {UI_TEXTS.workAssignment.assignerLabel} (Tài khoản đang đăng nhập)
             </label>
-            <select
-              value={assignerName}
-              onChange={(e) => {
-                setAssignerName(e.target.value);
-                if (e.target.value) setError('');
-              }}
-              required
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
-            >
-              <option value="">{UI_TEXTS.workAssignment.assignerPlaceholder}</option>
-              {employees.map((emp) => (
-                <option key={emp.maNhanVien} value={emp.tenNhanVien}>
-                  [{emp.maNhanVien}] {emp.tenNhanVien}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-800/90 border border-emerald-500/35 text-sm">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                <span className="font-bold text-slate-100 truncate">
+                  {assignerName || currentUser.tenNhanVien}
+                </span>
+                <span className="text-xs text-slate-400 shrink-0">({currentUser.chucVu})</span>
+              </div>
+              <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-700/70 text-cyan-300 font-bold border border-slate-600 shrink-0 ml-2">
+                {currentUser.maNhanVien}
+              </span>
+            </div>
           </div>
 
           <div className="space-y-1.5">

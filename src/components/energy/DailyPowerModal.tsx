@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useCMMS } from '../../context/CMMSContext';
 import { EVN_DAILY_PANEL_METERS, SOLAR_DAILY_PANEL_METERS, MeterReading } from '../../types/cmms';
 import { NumericInput } from '../common/NumericInput';
@@ -24,7 +24,7 @@ interface MeterRowState {
   meterName: string;
   source: 'EVN' | 'Solar';
   oldReading: number;
-  newReading: number;
+  newReading: number | null;
 }
 
 export const DailyPowerModal: React.FC<DailyPowerModalProps> = ({ isOpen, onClose }) => {
@@ -52,15 +52,15 @@ export const DailyPowerModal: React.FC<DailyPowerModalProps> = ({ isOpen, onClos
     return defaultVal;
   };
 
-  // Khởi tạo danh sách đồng hồ ban đầu
-  const [meterRows, setMeterRows] = useState<MeterRowState[]>(() => {
+  // Khởi tạo danh sách đồng hồ (chỉ số mới mặc định trống để người dùng tự nhập)
+  const buildInitialRows = (): MeterRowState[] => {
     const evnRows: MeterRowState[] = EVN_DAILY_PANEL_METERS.map((name, index) => {
       const old = getLatestReading(name, 125000 + index * 12340);
       return {
         meterName: name,
         source: 'EVN',
         oldReading: old,
-        newReading: old, // Mặc định bằng số cũ, người dùng nhập số mới
+        newReading: null,
       };
     });
 
@@ -70,17 +70,32 @@ export const DailyPowerModal: React.FC<DailyPowerModalProps> = ({ isOpen, onClos
         meterName: name,
         source: 'Solar',
         oldReading: old,
-        newReading: old,
+        newReading: null,
       };
     });
 
     return [...evnRows, ...solarRows];
-  });
+  };
+
+  const [meterRows, setMeterRows] = useState<MeterRowState[]>(() => buildInitialRows());
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (isOpen && !wasOpenRef.current) {
+      setNgayChot(todayStr);
+      setNguoiGhi(currentUser.tenNhanVien || 'Khiêm Huỳnh');
+      setErrorMsg('');
+      setSavedSuccess(false);
+      setMeterRows(buildInitialRows());
+    }
+    wasOpenRef.current = isOpen;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, todayStr, currentUser.tenNhanVien]);
 
   if (!isOpen) return null;
 
   // Cập nhật chỉ số mới cho một đồng hồ
-  const handleNewReadingChange = (meterName: string, newVal: number) => {
+  const handleNewReadingChange = (meterName: string, newVal: number | null) => {
     setMeterRows((prev) =>
       prev.map((r) => (r.meterName === meterName ? { ...r, newReading: newVal } : r))
     );
@@ -93,17 +108,17 @@ export const DailyPowerModal: React.FC<DailyPowerModalProps> = ({ isOpen, onClos
     );
   };
 
-  // Tính toán tổng tiêu thụ
+  // Tính toán tổng tiêu thụ (chỉ tính các tủ đã nhập chỉ số mới)
   const evnRows = meterRows.filter((r) => r.source === 'EVN');
   const solarRows = meterRows.filter((r) => r.source === 'Solar');
 
   const totalEvnConsumption = evnRows.reduce(
-    (sum, r) => sum + Math.max(0, r.newReading - r.oldReading),
+    (sum, r) => sum + (r.newReading !== null ? Math.max(0, r.newReading - r.oldReading) : 0),
     0
   );
 
   const totalSolarConsumption = solarRows.reduce(
-    (sum, r) => sum + Math.max(0, r.newReading - r.oldReading),
+    (sum, r) => sum + (r.newReading !== null ? Math.max(0, r.newReading - r.oldReading) : 0),
     0
   );
 
@@ -115,8 +130,16 @@ export const DailyPowerModal: React.FC<DailyPowerModalProps> = ({ isOpen, onClos
     e.preventDefault();
     setErrorMsg('');
 
+    const enteredRows = meterRows.filter(
+      (r): r is MeterRowState & { newReading: number } => r.newReading !== null
+    );
+    if (enteredRows.length === 0) {
+      setErrorMsg('Vui lòng nhập chỉ số mới cho ít nhất 1 tủ điện trước khi lưu!');
+      return;
+    }
+
     // Kiểm tra có đồng hồ nào số mới < số cũ không
-    const invalidRows = meterRows.filter((r) => r.newReading < r.oldReading);
+    const invalidRows = enteredRows.filter((r) => r.newReading < r.oldReading);
     if (invalidRows.length > 0) {
       setErrorMsg(
         `Phát hiện ${invalidRows.length} đồng hồ có chỉ số mới nhỏ hơn chỉ số cũ (${invalidRows
@@ -130,8 +153,9 @@ export const DailyPowerModal: React.FC<DailyPowerModalProps> = ({ isOpen, onClos
     const now = new Date();
     const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     const timestamp = `${ngayChot} ${timeStr}`;
+    const recorderName = currentUser.tenNhanVien || nguoiGhi;
 
-    const batchToSave: Omit<MeterReading, 'id' | 'tieuThu'>[] = meterRows.map((row) => ({
+    const batchToSave: Omit<MeterReading, 'id' | 'tieuThu'>[] = enteredRows.map((row) => ({
       timestamp,
       ngayChot,
       nguon: row.source,
@@ -139,7 +163,7 @@ export const DailyPowerModal: React.FC<DailyPowerModalProps> = ({ isOpen, onClos
       chiSoCu: row.oldReading,
       chiSoMoi: row.newReading,
       donVi: 'kWh',
-      nguoiGhi,
+      nguoiGhi: recorderName,
     }));
 
     addBatchMeterReadings(batchToSave);
@@ -193,7 +217,7 @@ export const DailyPowerModal: React.FC<DailyPowerModalProps> = ({ isOpen, onClos
           {savedSuccess && (
             <div className="p-3.5 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>Đã lưu thành công chỉ số toàn bộ 13 tủ điện vào hệ thống!</span>
+              <span>Đã lưu thành công chỉ số tủ điện đã nhập vào hệ thống!</span>
             </div>
           )}
 
@@ -290,8 +314,9 @@ export const DailyPowerModal: React.FC<DailyPowerModalProps> = ({ isOpen, onClos
               </thead>
               <tbody className="divide-y divide-slate-800/80 bg-slate-900/50">
                 {displayedRows.map((row) => {
-                  const consumption = row.newReading - row.oldReading;
-                  const isNegative = consumption < 0;
+                  const consumption =
+                    row.newReading !== null ? row.newReading - row.oldReading : null;
+                  const isNegative = consumption !== null && consumption < 0;
 
                   return (
                     <tr
@@ -324,7 +349,8 @@ export const DailyPowerModal: React.FC<DailyPowerModalProps> = ({ isOpen, onClos
                       <td className="py-2.5 px-3.5 text-right">
                         <NumericInput
                           value={row.newReading}
-                          onChange={(v) => handleNewReadingChange(row.meterName, v)}
+                          onNullableChange={(v) => handleNewReadingChange(row.meterName, v)}
+                          placeholder="Nhập số mới..."
                           className={`text-right text-xs py-1 font-bold ${
                             isNegative
                               ? 'border-rose-500 text-rose-300'
@@ -333,7 +359,9 @@ export const DailyPowerModal: React.FC<DailyPowerModalProps> = ({ isOpen, onClos
                         />
                       </td>
                       <td className="py-2.5 px-3.5 text-right font-mono font-bold">
-                        {isNegative ? (
+                        {consumption === null ? (
+                          <span className="text-slate-500 text-xs">—</span>
+                        ) : isNegative ? (
                           <span className="text-rose-400 text-xs flex items-center justify-end gap-1">
                             <AlertTriangle className="w-3 h-3" />
                             Lỗi ({consumption.toLocaleString()})

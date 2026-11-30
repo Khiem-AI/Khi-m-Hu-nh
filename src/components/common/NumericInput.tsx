@@ -1,8 +1,9 @@
 import React from 'react';
 
 interface NumericInputProps {
-  value: number;
-  onChange: (value: number) => void;
+  value: number | null;
+  onChange?: (value: number) => void;
+  onNullableChange?: (value: number | null) => void;
   placeholder?: string;
   min?: number;
   max?: number;
@@ -20,12 +21,14 @@ interface NumericInputProps {
  * NumericInput xử lý triệt để yêu cầu: "lưu ý bỏ đi số '0' trước số nhập vào".
  * - Tự động xóa số 0 ở đầu khi gõ (ví dụ: gõ '5' khi đang là 0 sẽ thành 5 chứ không bị thành 05).
  * - Tự động bôi đen toàn bộ số khi focus để người dùng gõ đè ngay lập tức.
+ * - Hỗ trợ chế độ rỗng (null) qua onNullableChange để ô nhập mặc định trống cho người dùng tự nhập.
  * - Hỗ trợ suffix như 'kWh', 'm³', 'VNĐ', 'USD'.
  */
 export const NumericInput: React.FC<NumericInputProps> = ({
   value,
   onChange,
-  placeholder = '0',
+  onNullableChange,
+  placeholder,
   min = 0,
   max,
   step = 1,
@@ -37,8 +40,17 @@ export const NumericInput: React.FC<NumericInputProps> = ({
   name,
   autoFocus = false,
 }) => {
-  // Chuỗi hiển thị: nếu value là 0 và người dùng muốn bắt đầu gõ, hoặc chuyển đổi an toàn
-  const displayValue = value === 0 ? '0' : String(value);
+  const isNullableMode = Boolean(onNullableChange);
+  const resolvedPlaceholder = placeholder !== undefined ? placeholder : isNullableMode ? '' : '0';
+
+  const inputValue =
+    value === null || value === undefined
+      ? ''
+      : value === 0
+      ? isNullableMode
+        ? '0'
+        : ''
+      : String(value);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     let raw = e.target.value;
@@ -59,19 +71,19 @@ export const NumericInput: React.FC<NumericInputProps> = ({
     }
 
     if (raw === '') {
-      onChange(0);
+      onNullableChange?.(null);
+      onChange?.(0);
       return;
     }
 
     const num = parseFloat(raw);
     if (!isNaN(num)) {
-      if (max !== undefined && num > max) {
-        onChange(max);
-      } else {
-        onChange(num);
-      }
+      const clamped = max !== undefined && num > max ? max : num;
+      onNullableChange?.(clamped);
+      onChange?.(clamped);
     } else {
-      onChange(0);
+      onNullableChange?.(null);
+      onChange?.(0);
     }
   };
 
@@ -90,8 +102,8 @@ export const NumericInput: React.FC<NumericInputProps> = ({
         autoFocus={autoFocus}
         disabled={disabled}
         required={required}
-        value={value === 0 ? '' : displayValue}
-        placeholder={placeholder}
+        value={inputValue}
+        placeholder={resolvedPlaceholder}
         onChange={handleChange}
         onFocus={handleFocus}
         className={`w-full font-mono text-sm px-3 py-2 rounded-xl bg-slate-800/90 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500 transition disabled:opacity-50 disabled:cursor-not-allowed ${

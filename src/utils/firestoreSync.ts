@@ -255,6 +255,8 @@ export function sanitizeTicket(t: Ticket): Record<string, unknown> {
     maThietBi: t.maThietBi ? clampString(t.maThietBi, 80) : undefined,
     ketQua: t.ketQua ? clampString(t.ketQua, 2000) : undefined,
     ngayHoanThanh: t.ngayHoanThanh ? clampString(t.ngayHoanThanh, 32) : undefined,
+    nguoiHoanThanh: t.nguoiHoanThanh ? clampString(t.nguoiHoanThanh, 160) : undefined,
+    thoiGianHoanThanh: t.thoiGianHoanThanh ? clampString(t.thoiGianHoanThanh, 40) : undefined,
     anhTruocXuLy: clampDataUrl(t.anhTruocXuLy),
     anhSauXuLy: clampDataUrl(t.anhSauXuLy),
   });
@@ -411,30 +413,34 @@ export function sanitizeEmployeePrivate(emp: Employee): Record<string, unknown> 
 }
 
 export function sanitizeEmployeeSelfPublic(emp: Employee): Record<string, unknown> {
+  const validGender =
+    emp.gioiTinh && ['Nam', 'Nữ', 'Khác'].includes(emp.gioiTinh) ? emp.gioiTinh : undefined;
   return stripUndefined({
     tenNhanVien: clampString(emp.tenNhanVien, 160),
-    anhDaiDien: clampDataUrl(emp.anhDaiDien),
-    gioiTinh: emp.gioiTinh,
-    chuyenMon: emp.chuyenMon ? clampString(emp.chuyenMon, 300) : undefined,
-    ghiChuHoSo: emp.ghiChuHoSo ? clampString(emp.ghiChuHoSo, 1500) : undefined,
+    anhDaiDien: emp.anhDaiDien ? clampDataUrl(emp.anhDaiDien) : '',
+    gioiTinh: validGender,
+    chuyenMon: clampString(emp.chuyenMon || '', 300),
+    ghiChuHoSo: clampString(emp.ghiChuHoSo || '', 1500),
   });
 }
 
 export function sanitizeEmployeeSelfPrivate(emp: Employee): Record<string, unknown> {
+  const validMarital =
+    emp.tinhTrangHonNhan && ['Độc thân', 'Đã kết hôn', 'Khác'].includes(emp.tinhTrangHonNhan)
+      ? emp.tinhTrangHonNhan
+      : undefined;
   return stripUndefined({
-    soDienThoai: emp.soDienThoai ? clampString(emp.soDienThoai, 40) : undefined,
-    ngaySinh: emp.ngaySinh ? clampString(emp.ngaySinh, 32) : undefined,
-    queQuan: emp.queQuan ? clampString(emp.queQuan, 200) : undefined,
-    diaChiThuongTru: emp.diaChiThuongTru ? clampString(emp.diaChiThuongTru, 300) : undefined,
-    soCCCD: emp.soCCCD ? clampString(emp.soCCCD, 32) : undefined,
-    ngayCapCCCD: emp.ngayCapCCCD ? clampString(emp.ngayCapCCCD, 32) : undefined,
-    noiCapCCCD: emp.noiCapCCCD ? clampString(emp.noiCapCCCD, 200) : undefined,
-    trinhDoHocVan: emp.trinhDoHocVan ? clampString(emp.trinhDoHocVan, 200) : undefined,
-    tinhTrangHonNhan: emp.tinhTrangHonNhan,
-    nguoiLienHeKhanCap: emp.nguoiLienHeKhanCap
-      ? clampString(emp.nguoiLienHeKhanCap, 160)
-      : undefined,
-    sdtKhanCap: emp.sdtKhanCap ? clampString(emp.sdtKhanCap, 40) : undefined,
+    soDienThoai: clampString(emp.soDienThoai || '', 40),
+    ngaySinh: clampString(emp.ngaySinh || '', 32),
+    queQuan: clampString(emp.queQuan || '', 200),
+    diaChiThuongTru: clampString(emp.diaChiThuongTru || '', 300),
+    soCCCD: clampString(emp.soCCCD || '', 32),
+    ngayCapCCCD: clampString(emp.ngayCapCCCD || '', 32),
+    noiCapCCCD: clampString(emp.noiCapCCCD || '', 200),
+    trinhDoHocVan: clampString(emp.trinhDoHocVan || '', 200),
+    tinhTrangHonNhan: validMarital,
+    nguoiLienHeKhanCap: clampString(emp.nguoiLienHeKhanCap || '', 160),
+    sdtKhanCap: clampString(emp.sdtKhanCap || '', 40),
   });
 }
 

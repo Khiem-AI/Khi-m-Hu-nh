@@ -35,19 +35,16 @@ export const TicketModal: React.FC<TicketModalProps> = ({
   } = useCMMS();
 
   const allowAssignWork = canAssignWork(currentUser);
-  const defaultEngineer =
-    employees.find((e) => e.chucVu === 'Kỹ sư thiết bị')?.tenNhanVien || currentUser.tenNhanVien;
 
   const [tieuDe, setTieuDe] = useState(ticketToEdit?.tieuDe || '');
   const [moTaChiTiet, setMoTaChiTiet] = useState(ticketToEdit?.moTaChiTiet || '');
   const [trangThai, setTrangThai] = useState<TicketStatus>(ticketToEdit?.trangThai || 'Mới tiếp nhận');
   const [mucDoUuTien, setMucDoUuTien] = useState<TicketPriority>(ticketToEdit?.mucDoUuTien || 'Cao');
   const [nguoiPhuTrach, setNguoiPhuTrach] = useState(
-    ticketToEdit?.nguoiPhuTrach ||
-      (allowAssignWork ? employees[0]?.tenNhanVien || currentUser.tenNhanVien : currentUser.tenNhanVien)
+    ticketToEdit?.nguoiPhuTrach || currentUser.tenNhanVien
   );
   const [nguoiGiaoViec, setNguoiGiaoViec] = useState(
-    ticketToEdit ? ticketToEdit.nguoiGiaoViec || '' : allowAssignWork ? defaultEngineer : ''
+    ticketToEdit ? ticketToEdit.nguoiGiaoViec || currentUser.tenNhanVien : currentUser.tenNhanVien
   );
   const [nguoiLap, setNguoiLap] = useState(ticketToEdit?.nguoiLap || currentUser.tenNhanVien);
   const [maThietBi, setMaThietBi] = useState(ticketToEdit?.maThietBi || defaultEquipmentCode || '');
@@ -68,7 +65,7 @@ export const TicketModal: React.FC<TicketModalProps> = ({
     }
     const nextKey = ticketToEdit
       ? `edit:${ticketToEdit.maTicket}`
-      : `new:${defaultEquipmentCode || ''}`;
+      : `new:${defaultEquipmentCode || ''}:${currentUser.maNhanVien}`;
     if (initializedKeyRef.current === nextKey) return;
     initializedKeyRef.current = nextKey;
 
@@ -77,9 +74,9 @@ export const TicketModal: React.FC<TicketModalProps> = ({
       setMoTaChiTiet(ticketToEdit.moTaChiTiet);
       setTrangThai(ticketToEdit.trangThai);
       setMucDoUuTien(ticketToEdit.mucDoUuTien);
-      setNguoiPhuTrach(ticketToEdit.nguoiPhuTrach);
-      setNguoiGiaoViec(ticketToEdit.nguoiGiaoViec || (allowAssignWork ? defaultEngineer : ''));
-      setNguoiLap(ticketToEdit.nguoiLap);
+      setNguoiPhuTrach(ticketToEdit.nguoiPhuTrach || currentUser.tenNhanVien);
+      setNguoiGiaoViec(ticketToEdit.nguoiGiaoViec || currentUser.tenNhanVien);
+      setNguoiLap(ticketToEdit.nguoiLap || currentUser.tenNhanVien);
       setMaThietBi(ticketToEdit.maThietBi || '');
       setKetQua(ticketToEdit.ketQua || '');
       setNgayHoanThanh(ticketToEdit.ngayHoanThanh || '');
@@ -90,10 +87,9 @@ export const TicketModal: React.FC<TicketModalProps> = ({
       setMoTaChiTiet('');
       setTrangThai('Mới tiếp nhận');
       setMucDoUuTien('Cao');
-      setNguoiPhuTrach(
-        allowAssignWork ? employees[0]?.tenNhanVien || currentUser.tenNhanVien : currentUser.tenNhanVien
-      );
-      setNguoiGiaoViec(allowAssignWork ? defaultEngineer : '');
+      // Mặc định Người phụ trách, Người giao việc và Người lập phiếu là user đang đăng nhập
+      setNguoiPhuTrach(currentUser.tenNhanVien);
+      setNguoiGiaoViec(currentUser.tenNhanVien);
       setNguoiLap(currentUser.tenNhanVien);
       setMaThietBi(defaultEquipmentCode || '');
       setKetQua('');
@@ -107,7 +103,7 @@ export const TicketModal: React.FC<TicketModalProps> = ({
         : Boolean(emailConfig.enabled && emailConfig.notifyOnNewTicket)
     );
     setError('');
-  }, [isOpen, ticketToEdit, defaultEquipmentCode, currentUser, defaultEngineer, employees, emailConfig.enabled, emailConfig.notifyOnNewTicket, allowAssignWork]);
+  }, [isOpen, ticketToEdit, defaultEquipmentCode, currentUser, emailConfig.enabled, emailConfig.notifyOnNewTicket]);
 
   if (!isOpen) return null;
 
@@ -143,6 +139,13 @@ export const TicketModal: React.FC<TicketModalProps> = ({
       }
     }
 
+    // Rule 1: Khi người có quyền giao việc tạo mới hoặc phân công lại người phụ trách, Người giao việc luôn là user đang đăng nhập
+    const effectiveAssigner = !ticketToEdit
+      ? currentUser.tenNhanVien
+      : allowAssignWork && ticketToEdit.nguoiPhuTrach !== nguoiPhuTrach
+      ? currentUser.tenNhanVien
+      : nguoiGiaoViec || currentUser.tenNhanVien;
+
     if (ticketToEdit) {
       updateTicket(
         {
@@ -152,8 +155,8 @@ export const TicketModal: React.FC<TicketModalProps> = ({
           trangThai,
           mucDoUuTien,
           nguoiPhuTrach,
-          nguoiGiaoViec,
-          nguoiLap,
+          nguoiGiaoViec: effectiveAssigner,
+          nguoiLap: nguoiLap || currentUser.tenNhanVien,
           maThietBi,
           ketQua,
           ngayHoanThanh: trangThai === 'Hoàn thành' && !ngayHoanThanh ? getTodayISODate() : ngayHoanThanh,
@@ -170,8 +173,8 @@ export const TicketModal: React.FC<TicketModalProps> = ({
           trangThai,
           mucDoUuTien,
           nguoiPhuTrach,
-          nguoiGiaoViec,
-          nguoiLap,
+          nguoiGiaoViec: effectiveAssigner,
+          nguoiLap: nguoiLap || currentUser.tenNhanVien,
           maThietBi,
           ketQua,
           ngayHoanThanh: trangThai === 'Hoàn thành' ? getTodayISODate() : '',
@@ -288,26 +291,27 @@ export const TicketModal: React.FC<TicketModalProps> = ({
                 value={nguoiPhuTrach}
                 onChange={(formatted) => {
                   setNguoiPhuTrach(formatted);
+                  if (ticketToEdit && formatted !== ticketToEdit.nguoiPhuTrach) {
+                    setNguoiGiaoViec(currentUser.tenNhanVien);
+                  }
                   if (formatted) setError('');
                 }}
-                label="Người Phụ Trách Thực Hiện (Chọn 1 hoặc nhiều người)"
+                label="Người Phụ Trách Thực Hiện (Mặc định là bạn — có thể chọn nhiều người)"
                 accentColor="amber"
                 required
               />
-            ) : ticketToEdit ? (
+            ) : (
               <div className="p-3 rounded-xl bg-slate-800/50 border border-slate-700/70 text-xs text-slate-300 flex flex-wrap items-center justify-between gap-2">
                 <span>
-                  <span className="text-slate-400">Phụ trách hiện tại:</span>{' '}
-                  <strong className="text-amber-300">{nguoiPhuTrach || '—'}</strong>
+                  <span className="text-slate-400">Người phụ trách:</span>{' '}
+                  <strong className="text-amber-300">{nguoiPhuTrach || currentUser.tenNhanVien}</strong>
                 </span>
-                {nguoiGiaoViec && (
-                  <span>
-                    <span className="text-slate-400">Người giao việc:</span>{' '}
-                    <strong className="text-slate-200">{nguoiGiaoViec}</strong>
-                  </span>
-                )}
+                <span>
+                  <span className="text-slate-400">Người giao việc:</span>{' '}
+                  <strong className="text-slate-200">{nguoiGiaoViec || currentUser.tenNhanVien}</strong>
+                </span>
               </div>
-            ) : null}
+            )}
           </div>
 
           <div className="space-y-1.5">
@@ -353,38 +357,56 @@ export const TicketModal: React.FC<TicketModalProps> = ({
             />
           </div>
 
-          <div className={`grid grid-cols-1 ${allowAssignWork ? 'sm:grid-cols-2' : ''} gap-4`}>
-            {allowAssignWork && (
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-300">Người Giao Việc</label>
-                <select
-                  value={nguoiGiaoViec}
-                  onChange={(e) => setNguoiGiaoViec(e.target.value)}
-                  className="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 font-medium"
-                >
-                  {employees.map((emp) => (
-                    <option key={emp.maNhanVien} value={emp.tenNhanVien}>
-                      [{emp.maNhanVien}] {emp.tenNhanVien}
-                    </option>
-                  ))}
-                </select>
+          {ticketToEdit?.trangThai === 'Hoàn thành' && ticketToEdit.nguoiHoanThanh && (
+            <div className="p-3 rounded-xl bg-emerald-950/35 border border-emerald-500/35 text-xs text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5">
+                <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>
+                  Người báo cáo hoàn thành:{' '}
+                  <strong className="text-emerald-300">{ticketToEdit.nguoiHoanThanh}</strong>
+                </span>
+              </span>
+              {(ticketToEdit.thoiGianHoanThanh || ticketToEdit.ngayHoanThanh) && (
+                <span className="font-mono text-[11px] text-emerald-300/80">
+                  {ticketToEdit.thoiGianHoanThanh || ticketToEdit.ngayHoanThanh}
+                </span>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-300">
+                Người Giao Việc (Tự động theo tài khoản)
+              </label>
+              <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-800/80 border border-emerald-500/30 text-sm">
+                <span className="font-semibold text-slate-100 truncate">
+                  {!ticketToEdit
+                    ? currentUser.tenNhanVien
+                    : nguoiGiaoViec || currentUser.tenNhanVien}
+                </span>
+                <span className="text-[11px] font-mono text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded border border-emerald-500/30 shrink-0 ml-2">
+                  {!ticketToEdit || nguoiGiaoViec === currentUser.tenNhanVien
+                    ? currentUser.chucVu
+                    : 'Đã ghi nhận'}
+                </span>
               </div>
-            )}
+            </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-300">Người Lập Phiếu</label>
-              <select
-                value={nguoiLap}
-                onChange={(e) => setNguoiLap(e.target.value)}
-                required
-                className="w-full px-3.5 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 font-medium"
-              >
-                {employees.map((emp) => (
-                  <option key={emp.maNhanVien} value={emp.tenNhanVien}>
-                    [{emp.maNhanVien}] {emp.tenNhanVien} - {emp.chucVu}
-                  </option>
-                ))}
-              </select>
+              <label className="text-xs font-semibold text-slate-300">
+                Người Lập Phiếu (Mặc định tài khoản hiện tại)
+              </label>
+              <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-800/80 border border-slate-700 text-sm">
+                <span className="font-semibold text-slate-100 truncate">
+                  {nguoiLap || currentUser.tenNhanVien}
+                </span>
+                <span className="text-[11px] font-mono text-cyan-300 bg-slate-700/70 px-2 py-0.5 rounded shrink-0 ml-2">
+                  {!ticketToEdit || nguoiLap === currentUser.tenNhanVien
+                    ? currentUser.maNhanVien
+                    : 'Người tạo'}
+                </span>
+              </div>
             </div>
           </div>
 

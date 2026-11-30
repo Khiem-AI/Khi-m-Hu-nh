@@ -787,6 +787,8 @@ async function startServer() {
     salt: string;
     hash: string;
     userModified?: boolean;
+    resetByAdmin?: boolean;
+    resetBy?: string;
     updatedAt: string;
   }
 
@@ -867,13 +869,28 @@ async function startServer() {
     return copy;
   }
 
-  function isRoleAdmin(chucVu: unknown, maNhanVien?: unknown, email?: unknown): boolean {
+  function isStrictAdminRole(chucVu: unknown, maNhanVien?: unknown, email?: unknown): boolean {
     const role = String(chucVu || '').trim().toLowerCase();
     const code = String(maNhanVien || '').trim().toUpperCase();
     const mail = String(email || '').trim().toLowerCase();
     return (
       mail === BOOTSTRAPPED_ADMIN_EMAIL ||
       code === 'ID1460' ||
+      role === 'owner' ||
+      role === 'admin' ||
+      role === 'quản trị viên'
+    );
+  }
+
+  function isStrictAdminSession(session: AuthSessionRecord | null): boolean {
+    if (!session) return false;
+    return isStrictAdminRole(session.chucVu, session.maNhanVien, session.email);
+  }
+
+  function isRoleAdmin(chucVu: unknown, maNhanVien?: unknown, email?: unknown): boolean {
+    const role = String(chucVu || '').trim().toLowerCase();
+    return (
+      isStrictAdminRole(chucVu, maNhanVien, email) ||
       role.includes('admin') ||
       role.includes('giám đốc') ||
       role.includes('director') ||
@@ -1523,27 +1540,59 @@ async function startServer() {
     });
   });
 
+  app.get('/api/auth/password-status', (req, res) => {
+    const session = authenticateRequest(req, false);
+    if (!isStrictAdminSession(session)) {
+      res.status(403).json({ ok: false, message: 'Chỉ Admin mới có quyền xem trạng thái mật khẩu.' });
+      return;
+    }
+    const statuses: Record<
+      string,
+      { userModified: boolean; resetByAdmin: boolean; resetBy: string | null; updatedAt: string | null }
+    > = {};
+    for (const [codeKey, cred] of credentialsStore.entries()) {
+      statuses[codeKey] = {
+        userModified: Boolean(cred.userModified),
+        resetByAdmin: Boolean(cred.resetByAdmin),
+        resetBy: typeof cred.resetBy === 'string' ? cred.resetBy : null,
+        updatedAt: typeof cred.updatedAt === 'string' ? cred.updatedAt : null,
+      };
+    }
+    res.json({ ok: true, statuses });
+  });
+
   app.post('/api/auth/change-password', async (req, res) => {
     const session = authenticateRequest(req, true);
     const body = (req.body || {}) as {
       username?: unknown;
       currentPassword?: unknown;
       newPassword?: unknown;
+      adminReset?: unknown;
     };
     const cleanUser = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
     const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword.trim() : '';
     const newPassword = typeof body.newPassword === 'string' ? body.newPassword.trim() : '';
+    const requestedAdminReset = body.adminReset === true;
+    const strictAdmin = isStrictAdminSession(session);
 
-    if (!cleanUser || !newPassword || newPassword.length < 4) {
+    if (requestedAdminReset && !strictAdmin) {
+      res.status(403).json({
+        ok: false,
+        message: 'Chỉ tài khoản Admin mới có quyền đặt lại mật khẩu cho nhân viên.',
+      });
+      return;
+    }
+
+    if (!cleanUser || !newPassword || newPassword.length < 4 || newPassword.length > 128) {
       res.status(400).json({
         ok: false,
-        message: 'Mật khẩu mới phải có ít nhất 4 ký tự!',
+        message: 'Mật khẩu mới phải có từ 4 đến 128 ký tự!',
       });
       return;
     }
 
     const employeesList = getServerEmployeesList();
-    if (employeesList.length === 0) {
+    if (employeesList.length === 0 && !(strictAdmin && requestedAdminReset)) {
       res.status(404).json({ ok: false, serverNotInitialized: true });
       return;
     }
@@ -1555,7 +1604,14 @@ async function startServer() {
       return code === cleanUser || (uname && uname === cleanUser) || (email && email === cleanUser);
     });
 
-    if (!found) {
+    const fallbackCodeKey = cleanUser.toUpperCase();
+    const allowNewEmployeeAdminSet =
+      !found &&
+      strictAdmin &&
+      requestedAdminReset &&
+      /^[A-Z0-9_-]{2,60}$/.test(fallbackCodeKey);
+
+    if (!found && !allowNewEmployeeAdminSet) {
       res.status(401).json({
         ok: false,
         message: 'Thông tin tài khoản hoặc mật khẩu hiện tại không chính xác!',
@@ -1563,11 +1619,29 @@ async function startServer() {
       return;
     }
 
-    const empCodeKey = String(found.maNhanVien || '').trim().toUpperCase();
+    const empCodeKey = found
+      ? String(found.maNhanVien || '').trim().toUpperCase()
+      : fallbackCodeKey;
     const existingCred = credentialsStore.get(empCodeKey);
-    const isAdminReset = Boolean(session?.isAdmin && session.maNhanVien.toUpperCase() !== empCodeKey);
+    const isAdminReset = Boolean(
+      requestedAdminReset && strictAdmin && session && session.maNhanVien.toUpperCase() !== empCodeKey
+    );
 
-    if (!isAdminReset) {
+    if (isAdminReset) {
+      const actorIsOwner =
+        session!.maNhanVien.trim().toUpperCase() === 'ID1460' ||
+        session!.email.trim().toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+      const targetIsOwner =
+        empCodeKey === 'ID1460' ||
+        String(found?.email || '').trim().toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+      if (targetIsOwner && !actorIsOwner) {
+        res.status(403).json({
+          ok: false,
+          message: 'Không thể đặt lại mật khẩu của tài khoản Chủ hệ thống (ID1460).',
+        });
+        return;
+      }
+    } else {
       if (!currentPassword || !existingCred || !verifyPasswordScrypt(currentPassword, existingCred)) {
         res.status(401).json({
           ok: false,
@@ -1582,12 +1656,30 @@ async function startServer() {
       salt: hashed.salt,
       hash: hashed.hash,
       userModified: true,
+      resetByAdmin: isAdminReset,
+      resetBy: isAdminReset && session ? `${session.tenNhanVien} (${session.maNhanVien})` : undefined,
       updatedAt: new Date().toISOString(),
     });
     await persistCredentials();
+
+    // Revoke existing active sessions of the target employee when Admin resets their password
+    let revokedSessions = 0;
+    if (isAdminReset) {
+      for (const [tok, rec] of activeSessions.entries()) {
+        if (rec.maNhanVien.trim().toUpperCase() === empCodeKey) {
+          activeSessions.delete(tok);
+          revokedSessions += 1;
+        }
+      }
+    }
+
     res.json({
       ok: true,
-      message: 'Đổi mật khẩu thành công! Mật khẩu mới đã được cập nhật cho tất cả thiết bị.',
+      maNhanVien: empCodeKey,
+      revokedSessions,
+      message: isAdminReset
+        ? `Đã đặt lại mật khẩu mới cho ${empCodeKey} thành công trên máy chủ!`
+        : 'Đổi mật khẩu thành công! Mật khẩu mới đã được cập nhật cho tất cả thiết bị.',
     });
   });
 
@@ -1717,12 +1809,38 @@ async function startServer() {
         return;
       }
 
+      const SELF_PUBLIC_FIELDS = new Set([
+        'tenNhanVien',
+        'anhDaiDien',
+        'gioiTinh',
+        'chuyenMon',
+        'ghiChuHoSo',
+      ]);
+      const SELF_PRIVATE_FIELDS = new Set([
+        'soDienThoai',
+        'ngaySinh',
+        'queQuan',
+        'diaChiThuongTru',
+        'soCCCD',
+        'ngayCapCCCD',
+        'noiCapCCCD',
+        'trinhDoHocVan',
+        'tinhTrangHonNhan',
+        'nguoiLienHeKhanCap',
+        'sdtKhanCap',
+      ]);
+      const isEmployeeCollection =
+        colName === 'employees_private' || colName === 'employees_public';
+      const isSelfEmployeeUpdate =
+        isEmployeeCollection &&
+        action === 'upsert' &&
+        docId.trim().toUpperCase() === session.maNhanVien.trim().toUpperCase();
+
       if (
         !session.isAdmin &&
-        (colName === 'employees_private' ||
-          colName === 'employees_public' ||
-          colName === 'settings' ||
-          action === 'delete')
+        (colName === 'settings' ||
+          action === 'delete' ||
+          (isEmployeeCollection && !isSelfEmployeeUpdate))
       ) {
         res.json({
           ok: true,
@@ -1739,8 +1857,34 @@ async function startServer() {
           res.status(400).json({ ok: false, message: 'Thiếu dữ liệu bản ghi cần đồng bộ.' });
           return;
         }
-        const { password: _removed, ...rest } = body.sanitizedData as Record<string, unknown>;
-        cleanData = rest;
+        const rawIncoming = body.sanitizedData as Record<string, unknown>;
+        if (!session.isAdmin && isSelfEmployeeUpdate) {
+          const allowedSet =
+            colName === 'employees_public' ? SELF_PUBLIC_FIELDS : SELF_PRIVATE_FIELDS;
+          const filtered: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(rawIncoming)) {
+            if (!allowedSet.has(k)) continue;
+            if (typeof v !== 'string') continue;
+            if (k === 'tenNhanVien' && !v.trim()) continue;
+            if (k === 'gioiTinh' && !['Nam', 'Nữ', 'Khác'].includes(v)) continue;
+            if (k === 'tinhTrangHonNhan' && !['Độc thân', 'Đã kết hôn', 'Khác'].includes(v)) continue;
+            const maxLen = k === 'anhDaiDien' ? 450000 : k === 'ghiChuHoSo' ? 1500 : 300;
+            filtered[k] = v.slice(0, maxLen);
+          }
+          if (Object.keys(filtered).length === 0) {
+            res.json({
+              ok: true,
+              skipped: true,
+              revision: workspaceStore.revision,
+              pendingCloudCount: pendingCloudOps.size,
+            });
+            return;
+          }
+          cleanData = filtered;
+        } else {
+          const { password: _removed, ...rest } = rawIncoming;
+          cleanData = rest;
+        }
       }
 
       const nowIso = new Date().toISOString();
@@ -1921,24 +2065,88 @@ async function startServer() {
 
       const cleanSnapshot = stripEmployeePasswords(incomingRaw);
       if (!session.isAdmin && Array.isArray(cleanSnapshot.employees)) {
-        cleanSnapshot.employees = cleanSnapshot.employees.map((raw) => {
-          if (!raw || typeof raw !== 'object') return raw;
+        const SELF_EDITABLE_SYNC_FIELDS = [
+          'tenNhanVien',
+          'anhDaiDien',
+          'gioiTinh',
+          'chuyenMon',
+          'ghiChuHoSo',
+          'soDienThoai',
+          'ngaySinh',
+          'queQuan',
+          'diaChiThuongTru',
+          'soCCCD',
+          'ngayCapCCCD',
+          'noiCapCCCD',
+          'trinhDoHocVan',
+          'tinhTrangHonNhan',
+          'nguoiLienHeKhanCap',
+          'sdtKhanCap',
+        ] as const;
+        const sessionCodeKey = session.maNhanVien.trim().toUpperCase();
+        const incomingByCode = new Map<string, Record<string, unknown>>();
+        for (const raw of cleanSnapshot.employees) {
+          if (!raw || typeof raw !== 'object') continue;
           const empObj = raw as Record<string, unknown>;
           const code = String(empObj.maNhanVien || '').trim().toUpperCase();
-          const prev = existingByCode.get(code);
-          if (!prev) return empObj;
-          return {
-            ...empObj,
-            email:
-              typeof empObj.email === 'string' && empObj.email.trim()
-                ? empObj.email
-                : prev.email || '',
-            soDienThoai:
-              typeof empObj.soDienThoai === 'string' && empObj.soDienThoai.trim()
-                ? empObj.soDienThoai
-                : prev.soDienThoai || '',
-          };
-        });
+          if (code) incomingByCode.set(code, empObj);
+        }
+
+        const mergeSelfFields = (
+          baseEmp: Record<string, unknown>,
+          incomingSelf?: Record<string, unknown>
+        ): Record<string, unknown> => {
+          if (!incomingSelf) return baseEmp;
+          const merged: Record<string, unknown> = { ...baseEmp };
+          for (const field of SELF_EDITABLE_SYNC_FIELDS) {
+            const val = incomingSelf[field];
+            if (typeof val !== 'string') continue;
+            if (field === 'tenNhanVien' && !val.trim()) continue;
+            if (field === 'gioiTinh' && !['Nam', 'Nữ', 'Khác'].includes(val)) continue;
+            if (field === 'tinhTrangHonNhan' && !['Độc thân', 'Đã kết hôn', 'Khác'].includes(val)) continue;
+            const maxLen = field === 'anhDaiDien' ? 450000 : field === 'ghiChuHoSo' ? 1500 : 300;
+            merged[field] = val.slice(0, maxLen);
+          }
+          return merged;
+        };
+
+        if (
+          Array.isArray(workspaceStore.snapshot?.employees) &&
+          workspaceStore.snapshot.employees.length > 0
+        ) {
+          const incomingSelf = incomingByCode.get(sessionCodeKey);
+          cleanSnapshot.employees = (workspaceStore.snapshot.employees as Record<string, unknown>[]).map(
+            (existingEmp) => {
+              const code = String(existingEmp?.maNhanVien || '').trim().toUpperCase();
+              if (code && code === sessionCodeKey) {
+                return mergeSelfFields(existingEmp, incomingSelf);
+              }
+              return existingEmp;
+            }
+          );
+        } else {
+          cleanSnapshot.employees = cleanSnapshot.employees.map((raw) => {
+            if (!raw || typeof raw !== 'object') return raw;
+            const empObj = raw as Record<string, unknown>;
+            const code = String(empObj.maNhanVien || '').trim().toUpperCase();
+            const prev = existingByCode.get(code);
+            if (!prev) return empObj;
+            if (code === sessionCodeKey) {
+              return mergeSelfFields(prev, empObj);
+            }
+            return {
+              ...empObj,
+              email:
+                typeof empObj.email === 'string' && empObj.email.trim()
+                  ? empObj.email
+                  : prev.email || '',
+              soDienThoai:
+                typeof empObj.soDienThoai === 'string' && empObj.soDienThoai.trim()
+                  ? empObj.soDienThoai
+                  : prev.soDienThoai || '',
+            };
+          });
+        }
       }
 
       // Allow Admin sessions to seed initial scrypt password hashes for employees without overwriting user-changed passwords

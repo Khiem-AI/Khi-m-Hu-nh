@@ -111,9 +111,22 @@ export const ProfileTab: React.FC = () => {
     setSaveError('');
   }, [targetEmployee.maNhanVien]);
 
+  useEffect(() => {
+    if (!isEditing) {
+      setForm({
+        ...targetEmployee,
+        ngayNghiPhepNam: targetEmployee.ngayNghiPhepNam ?? 12,
+        ngayNghiPhepDaDung: targetEmployee.ngayNghiPhepDaDung ?? 0,
+      });
+    }
+  }, [targetEmployee, isEditing]);
+
   const handleStartEdit = () => {
+    if (!canEditTarget) return;
     setForm({
       ...targetEmployee,
+      gioiTinh: targetEmployee.gioiTinh || 'Nam',
+      tinhTrangHonNhan: targetEmployee.tinhTrangHonNhan || 'Độc thân',
       ngayNghiPhepNam: targetEmployee.ngayNghiPhepNam ?? 12,
       ngayNghiPhepDaDung: targetEmployee.ngayNghiPhepDaDung ?? 0,
     });
@@ -134,6 +147,7 @@ export const ProfileTab: React.FC = () => {
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditTarget) return;
     setSaveError('');
     setSaveSuccess('');
 

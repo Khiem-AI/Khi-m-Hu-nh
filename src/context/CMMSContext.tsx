@@ -438,6 +438,21 @@ interface CMMSContextType {
     currentPassword: string,
     newPassword: string
   ) => Promise<{ success: boolean; message: string }>;
+  adminResetEmployeePassword: (
+    employeeCode: string,
+    newPassword: string
+  ) => Promise<{ success: boolean; message: string }>;
+  fetchEmployeePasswordStatuses: () => Promise<
+    Record<
+      string,
+      {
+        userModified: boolean;
+        resetByAdmin?: boolean;
+        resetBy?: string | null;
+        updatedAt: string | null;
+      }
+    >
+  >;
   logout: () => void;
 
   // Work Assignment & Completion Reporting
@@ -918,7 +933,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     sanitizedData?: Record<string, unknown>,
     alreadySyncedToCloud = false
   ) => {
-    if (!serverSessionTokenRef.current && !hasServerSyncSession) return;
+    if (!isAuthenticatedRef.current && !serverSessionTokenRef.current && !hasServerSyncSession) return;
     void fetch('/api/workspace/pending-cloud-op', {
       method: 'POST',
       credentials: 'include',
@@ -2095,10 +2110,28 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
             await deleteCloudDoc(op.colName, op.docId, knownCloudIdsRef.current);
             succeededIds.push(op.opId);
           } else if (op.sanitizedData) {
+            let payloadToSync = op.sanitizedData;
+            if (isBootAdmin && (op.colName === 'employees_public' || op.colName === 'employees_private')) {
+              const targetCode = op.docId.trim().toUpperCase();
+              const existingEmp = employeesRef.current.find(
+                (e) => e.maNhanVien.trim().toUpperCase() === targetCode
+              );
+              if (existingEmp) {
+                const mergedEmp: Employee = {
+                  ...existingEmp,
+                  ...(op.sanitizedData as Partial<Employee>),
+                  maNhanVien: existingEmp.maNhanVien,
+                };
+                payloadToSync =
+                  op.colName === 'employees_public'
+                    ? sanitizeEmployeePublic(mergedEmp)
+                    : sanitizeEmployeePrivate(mergedEmp);
+              }
+            }
             await upsertCloudDoc(
               op.colName,
               op.docId,
-              op.sanitizedData,
+              payloadToSync,
               user.uid,
               allowed,
               knownCloudIdsRef.current
@@ -3929,9 +3962,11 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   ) => {
     const newId = nextUniqueId('HIST');
     const workType = recordData.loaiCongViec || 'Bảo trì theo kế hoạch';
+    const reporterUser = (recordData.nguoiLapBaoCao || '').trim() || currentUser.tenNhanVien;
     const newRecord: MaintenanceHistory = {
       ...recordData,
       loaiCongViec: workType,
+      nguoiLapBaoCao: reporterUser,
       id: newId,
     };
     const matchingPlan = maintenancePlans.find((p) => p.maThietBi === recordData.maThietBi);
@@ -4006,7 +4041,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         'Hoàn thành',
         'Lịch sử sửa chữa',
         recordData.maThietBi,
-        `Ghi nhận sửa chữa thiết bị ${recordData.tenThietBi} (${recordData.ngayThucHien}) vào lịch sử thiết bị (giữ nguyên chu kỳ bảo trì định kỳ).`
+        `Ghi nhận sửa chữa thiết bị ${recordData.tenThietBi} (${recordData.ngayThucHien}) bởi ${reporterUser} vào lịch sử thiết bị (giữ nguyên chu kỳ bảo trì định kỳ).`
       );
     }
 
@@ -4015,10 +4050,10 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         module: 'BAO_TRI',
         targetId: recordData.maThietBi,
         targetName: recordData.tenThietBi,
-        reporterName: recordData.nguoiThucHien,
+        reporterName: reporterUser,
         assignerName: recordData.nguoiGiaoViec || assignerName,
         result: recordData.ketQua,
-        details: `[${workType}] ${recordData.ngayThucHien} • ${recordData.moTaCongViec}`,
+        details: `[${workType}] ${recordData.ngayThucHien} • Thực hiện: ${recordData.nguoiThucHien} • Báo cáo bởi: ${reporterUser} • ${recordData.moTaCongViec}`,
         userConfirmed: Boolean(options?.userConfirmedEmail),
       });
     }
@@ -4088,14 +4123,31 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   // Ticket Actions
+  const formatNowDateTime = () => {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${now.getFullYear()} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  };
+
   const addTicket = (
     ticketData: Omit<Ticket, 'maTicket' | 'ngayTao'>,
     options?: { userConfirmedEmail?: boolean }
   ) => {
     const now = new Date();
     const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const isCompleted = ticketData.trangThai === 'Hoàn thành';
     const newTicket: Ticket = {
       ...ticketData,
+      nguoiPhuTrach: (ticketData.nguoiPhuTrach || '').trim() || currentUser.tenNhanVien,
+      nguoiGiaoViec: (ticketData.nguoiGiaoViec || '').trim() || currentUser.tenNhanVien,
+      nguoiLap: (ticketData.nguoiLap || '').trim() || currentUser.tenNhanVien,
+      ngayHoanThanh: isCompleted ? ticketData.ngayHoanThanh || today : ticketData.ngayHoanThanh,
+      nguoiHoanThanh: isCompleted
+        ? (ticketData.nguoiHoanThanh || '').trim() || currentUser.tenNhanVien
+        : ticketData.nguoiHoanThanh,
+      thoiGianHoanThanh: isCompleted
+        ? ticketData.thoiGianHoanThanh || formatNowDateTime()
+        : ticketData.thoiGianHoanThanh,
       maTicket: nextUniqueId('TK'),
       ngayTao: today,
     };
@@ -4135,7 +4187,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         module: 'TICKET',
         targetId: newTicket.maTicket,
         targetName: newTicket.tieuDe,
-        reporterName: newTicket.nguoiPhuTrach || newTicket.nguoiLap,
+        reporterName: newTicket.nguoiHoanThanh || currentUser.tenNhanVien,
         assignerName: newTicket.nguoiGiaoViec || newTicket.nguoiLap,
         result: newTicket.ketQua || 'Đã xử lý xong',
         details: newTicket.moTaChiTiet,
@@ -4146,40 +4198,73 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const updateTicket = (ticket: Ticket, options?: { userConfirmedEmail?: boolean }) => {
     const prevTicket = tickets.find((t) => t.maTicket === ticket.maTicket);
-    setTickets((prev) => prev.map((t) => (t.maTicket === ticket.maTicket ? ticket : t)));
-    syncDoc('tickets', ticket.maTicket, sanitizeTicket(ticket));
-    addAuditLog('Sửa', 'Tickets', ticket.maTicket, `Cập nhật trạng thái ticket: ${ticket.trangThai}`);
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const transitioningToDone =
+      ticket.trangThai === 'Hoàn thành' && prevTicket?.trangThai !== 'Hoàn thành';
+
+    const finalizedTicket: Ticket =
+      ticket.trangThai === 'Hoàn thành'
+        ? {
+            ...ticket,
+            ngayHoanThanh: ticket.ngayHoanThanh || today,
+            nguoiHoanThanh: transitioningToDone
+              ? currentUser.tenNhanVien
+              : (ticket.nguoiHoanThanh || '').trim() ||
+                prevTicket?.nguoiHoanThanh ||
+                currentUser.tenNhanVien,
+            thoiGianHoanThanh: transitioningToDone
+              ? formatNowDateTime()
+              : ticket.thoiGianHoanThanh || prevTicket?.thoiGianHoanThanh || formatNowDateTime(),
+          }
+        : ticket;
+
+    setTickets((prev) => prev.map((t) => (t.maTicket === finalizedTicket.maTicket ? finalizedTicket : t)));
+    syncDoc('tickets', finalizedTicket.maTicket, sanitizeTicket(finalizedTicket));
+    addAuditLog(
+      transitioningToDone ? 'Hoàn thành' : 'Sửa',
+      'Tickets',
+      finalizedTicket.maTicket,
+      transitioningToDone
+        ? `Hoàn thành ticket ${finalizedTicket.maTicket} (${finalizedTicket.tieuDe}) — Báo cáo bởi ${finalizedTicket.nguoiHoanThanh}`
+        : `Cập nhật trạng thái ticket: ${finalizedTicket.trangThai}`
+    );
 
     const canSend =
       options?.userConfirmedEmail === true ||
       (options?.userConfirmedEmail !== false && emailConfig.enabled);
 
-    if (canSend && prevTicket && prevTicket.nguoiPhuTrach !== ticket.nguoiPhuTrach && ticket.nguoiPhuTrach) {
+    if (
+      canSend &&
+      prevTicket &&
+      prevTicket.nguoiPhuTrach !== finalizedTicket.nguoiPhuTrach &&
+      finalizedTicket.nguoiPhuTrach
+    ) {
       const targetEmails = resolveAssigneeEmails(
-        ticket.nguoiPhuTrach,
+        finalizedTicket.nguoiPhuTrach,
         employees,
         emailConfig.primaryRecipient
       );
       const targetEmail = targetEmails.join(', ') || emailConfig.primaryRecipient;
       void sendEmailNotification({
         type: 'GIAO_VIEC',
-        subject: `[FACILITY SYSTEM MANAGEMENT - Giao Việc Ticket] ${ticket.maTicket}: ${ticket.tieuDe}`,
-        body: `Kính gửi ${ticket.nguoiPhuTrach},\n\nBạn vừa được phân công phụ trách xử lý Ticket trên hệ thống FACILITY SYSTEM MANAGEMENT:\n- Mã Ticket: ${ticket.maTicket}\n- Tiêu đề: ${ticket.tieuDe}\n- Mức độ ưu tiên: ${ticket.mucDoUuTien}\n- Người giao việc: ${ticket.nguoiGiaoViec || currentUser.tenNhanVien}\n- Nội dung: ${ticket.moTaChiTiet}\n\nTrân trọng,\n${emailConfig.senderName}`,
+        subject: `[FACILITY SYSTEM MANAGEMENT - Giao Việc Ticket] ${finalizedTicket.maTicket}: ${finalizedTicket.tieuDe}`,
+        body: `Kính gửi ${finalizedTicket.nguoiPhuTrach},\n\nBạn vừa được phân công phụ trách xử lý Ticket trên hệ thống FACILITY SYSTEM MANAGEMENT:\n- Mã Ticket: ${finalizedTicket.maTicket}\n- Tiêu đề: ${finalizedTicket.tieuDe}\n- Mức độ ưu tiên: ${finalizedTicket.mucDoUuTien}\n- Người giao việc: ${finalizedTicket.nguoiGiaoViec || currentUser.tenNhanVien}\n- Nội dung: ${finalizedTicket.moTaChiTiet}\n\nTrân trọng,\n${emailConfig.senderName}`,
         recipient: targetEmail,
-        relatedId: ticket.maTicket,
+        relatedId: finalizedTicket.maTicket,
         userConfirmed: Boolean(options?.userConfirmedEmail),
       });
     }
 
-    if (canSend && prevTicket && prevTicket.trangThai !== 'Hoàn thành' && ticket.trangThai === 'Hoàn thành') {
+    if (canSend && transitioningToDone) {
       void notifyCompletionReport({
         module: 'TICKET',
-        targetId: ticket.maTicket,
-        targetName: ticket.tieuDe,
-        reporterName: ticket.nguoiPhuTrach || currentUser.tenNhanVien,
-        assignerName: ticket.nguoiGiaoViec || ticket.nguoiLap,
-        result: ticket.ketQua || 'Hoàn thành xử lý sự cố',
-        details: ticket.moTaChiTiet,
+        targetId: finalizedTicket.maTicket,
+        targetName: finalizedTicket.tieuDe,
+        reporterName: finalizedTicket.nguoiHoanThanh || currentUser.tenNhanVien,
+        assignerName: finalizedTicket.nguoiGiaoViec || finalizedTicket.nguoiLap,
+        result: finalizedTicket.ketQua || 'Hoàn thành xử lý sự cố',
+        details: finalizedTicket.moTaChiTiet,
         userConfirmed: Boolean(options?.userConfirmedEmail),
       });
     }
@@ -4428,26 +4513,63 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updateEmployee = (emp: Employee) => {
-    const prevEmp = employeesRef.current.find((e) => e.maNhanVien === emp.maNhanVien);
-    const nextEmployees = employeesRef.current.map((e) => (e.maNhanVien === emp.maNhanVien ? emp : e));
+    const actor = currentUserRef.current;
+    const actorIsAdmin = isAdminLevel(actor);
+    const targetCode = emp.maNhanVien.trim().toUpperCase();
+    const isSelf = targetCode === actor.maNhanVien.trim().toUpperCase();
+    if (!actorIsAdmin && !isSelf) {
+      return;
+    }
+
+    const prevEmp = employeesRef.current.find(
+      (e) => e.maNhanVien.trim().toUpperCase() === targetCode
+    );
+    const effectiveEmp: Employee = actorIsAdmin
+      ? emp
+      : {
+          ...(prevEmp || actor),
+          tenNhanVien: (emp.tenNhanVien || (prevEmp || actor).tenNhanVien).trim(),
+          anhDaiDien: emp.anhDaiDien,
+          gioiTinh: emp.gioiTinh,
+          ngaySinh: emp.ngaySinh,
+          queQuan: emp.queQuan,
+          diaChiThuongTru: emp.diaChiThuongTru,
+          soDienThoai: emp.soDienThoai,
+          soCCCD: emp.soCCCD,
+          ngayCapCCCD: emp.ngayCapCCCD,
+          noiCapCCCD: emp.noiCapCCCD,
+          trinhDoHocVan: emp.trinhDoHocVan,
+          tinhTrangHonNhan: emp.tinhTrangHonNhan,
+          chuyenMon: emp.chuyenMon,
+          nguoiLienHeKhanCap: emp.nguoiLienHeKhanCap,
+          sdtKhanCap: emp.sdtKhanCap,
+          ghiChuHoSo: emp.ghiChuHoSo,
+        };
+
+    const nextEmployees = employeesRef.current.map((e) =>
+      e.maNhanVien.trim().toUpperCase() === targetCode ? effectiveEmp : e
+    );
+    employeesRef.current = nextEmployees;
     setEmployees(nextEmployees);
-    if (currentUserRef.current.maNhanVien === emp.maNhanVien) {
-      applyCurrentUser(emp, false);
+    saveStorage('employees', nextEmployees);
+    if (isSelf) {
+      applyCurrentUser(effectiveEmp, false);
     }
 
     const isBootAdmin =
       (cloudUserRef.current?.email || '').trim().toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
-    if (!cloudUserRef.current || isBootAdmin) {
-      syncDoc('employees_public', emp.maNhanVien, sanitizeEmployeePublic(emp), nextEmployees);
-      syncDoc('employees_private', emp.maNhanVien, sanitizeEmployeePrivate(emp), nextEmployees);
-    } else if (emp.maNhanVien === currentUser.maNhanVien) {
-      syncDoc('employees_public', emp.maNhanVien, sanitizeEmployeeSelfPublic(emp), nextEmployees);
-      syncDoc('employees_private', emp.maNhanVien, sanitizeEmployeeSelfPrivate(emp), nextEmployees);
+    if (actorIsAdmin && (!cloudUserRef.current || isBootAdmin)) {
+      syncDoc('employees_public', effectiveEmp.maNhanVien, sanitizeEmployeePublic(effectiveEmp), nextEmployees);
+      syncDoc('employees_private', effectiveEmp.maNhanVien, sanitizeEmployeePrivate(effectiveEmp), nextEmployees);
+    } else if (isSelf) {
+      syncDoc('employees_public', effectiveEmp.maNhanVien, sanitizeEmployeeSelfPublic(effectiveEmp), nextEmployees);
+      syncDoc('employees_private', effectiveEmp.maNhanVien, sanitizeEmployeeSelfPrivate(effectiveEmp), nextEmployees);
     }
 
     const oldMail = (prevEmp?.email || '').trim().toLowerCase();
-    const newMail = (emp.email || '').trim().toLowerCase();
+    const newMail = (effectiveEmp.email || '').trim().toLowerCase();
     if (
+      actorIsAdmin &&
       isBootAdmin &&
       oldMail !== newMail &&
       newMail &&
@@ -4456,7 +4578,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     ) {
       void propagateAllowedEmails(buildAllowedEmails(nextEmployees, cloudUserRef.current?.email));
     }
-    addAuditLog('Sửa', 'Nhân viên', emp.maNhanVien, `Cập nhật hồ sơ nhân viên: ${emp.tenNhanVien}`);
+    addAuditLog('Sửa', 'Nhân viên', effectiveEmp.maNhanVien, `Cập nhật hồ sơ nhân viên: ${effectiveEmp.tenNhanVien}`);
   };
 
   // Documents / SOPs / Checklists Actions
@@ -5829,6 +5951,110 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ? 'Đổi mật khẩu thành công! Mật khẩu mới đã được đồng bộ cho tất cả thiết bị.'
         : 'Đổi mật khẩu thành công! Bạn có thể sử dụng mật khẩu mới ngay.',
     };
+  };
+
+  const adminResetEmployeePassword = async (
+    employeeCode: string,
+    newPasswordInput: string
+  ): Promise<{ success: boolean; message: string }> => {
+    const actor = currentUserRef.current;
+    if (!isAdminLevel(actor)) {
+      return { success: false, message: 'Chỉ tài khoản Admin mới có quyền cấp lại mật khẩu nhân viên.' };
+    }
+    const codeKey = employeeCode.trim().toUpperCase();
+    const cleanNew = newPasswordInput.trim();
+    if (!codeKey) {
+      return { success: false, message: 'Thiếu mã nhân viên cần cấp lại mật khẩu.' };
+    }
+    if (cleanNew.length < 4 || cleanNew.length > 128) {
+      return { success: false, message: 'Mật khẩu mới phải có từ 4 đến 128 ký tự.' };
+    }
+
+    if (!serverSessionTokenRef.current) {
+      await restoreServerSessionFromCookie();
+    }
+
+    let serverUpdated = false;
+    try {
+      const resp = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildSyncFetchHeaders(true),
+        body: JSON.stringify({
+          username: codeKey,
+          newPassword: cleanNew,
+          adminReset: true,
+        }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; message?: string };
+      if (resp.ok && data.ok) {
+        serverUpdated = true;
+      } else {
+        return {
+          success: false,
+          message: data.message || 'Không thể cấp lại mật khẩu trên máy chủ. Vui lòng thử lại.',
+        };
+      }
+    } catch {
+      return {
+        success: false,
+        message: 'Không thể kết nối máy chủ để cấp lại mật khẩu. Vui lòng kiểm tra kết nối mạng.',
+      };
+    }
+
+    const targetEmp = employeesRef.current.find(
+      (e) => e.maNhanVien.trim().toUpperCase() === codeKey
+    );
+    addAuditLog(
+      'Cập nhật',
+      'Bảo mật tài khoản',
+      codeKey,
+      `Admin ${actor.tenNhanVien} (${actor.maNhanVien}) đã đặt lại mật khẩu đăng nhập cho ${targetEmp?.tenNhanVien || codeKey} (${codeKey}) và thu hồi các phiên đăng nhập cũ.`
+    );
+
+    return {
+      success: serverUpdated,
+      message: `Đã đặt lại mật khẩu mới cho ${targetEmp?.tenNhanVien || codeKey} (${codeKey}) thành công! Các phiên đăng nhập cũ đã được thu hồi và nhân viên có thể đăng nhập ngay bằng mật khẩu mới.`,
+    };
+  };
+
+  const fetchEmployeePasswordStatuses = async (): Promise<
+    Record<
+      string,
+      {
+        userModified: boolean;
+        resetByAdmin?: boolean;
+        resetBy?: string | null;
+        updatedAt: string | null;
+      }
+    >
+  > => {
+    if (!isAdminLevel(currentUserRef.current)) return {};
+    if (!serverSessionTokenRef.current) {
+      await restoreServerSessionFromCookie();
+    }
+    try {
+      const resp = await fetch('/api/auth/password-status', {
+        credentials: 'include',
+        headers: buildSyncFetchHeaders(false),
+      });
+      if (!resp.ok) return {};
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        statuses?: Record<
+          string,
+          {
+            userModified: boolean;
+            resetByAdmin?: boolean;
+            resetBy?: string | null;
+            updatedAt: string | null;
+          }
+        >;
+      };
+      return data.ok && data.statuses ? data.statuses : {};
+    } catch {
+      return {};
+    }
   };
 
   const logout = () => {
@@ -7304,6 +7530,8 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setTheme,
         login,
         changePassword,
+        adminResetEmployeePassword,
+        fetchEmployeePasswordStatuses,
         logout,
         assignWorkAndNotify,
         notifyCompletionReport,

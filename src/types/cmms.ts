@@ -84,6 +84,8 @@ export interface Ticket {
   nguoiPhuTrach: string;
   nguoiGiaoViec?: string;
   ngayHoanThanh?: string;
+  nguoiHoanThanh?: string;
+  thoiGianHoanThanh?: string;
   ketQua?: string;
   nguoiLap: string;
   mucDoUuTien: TicketPriority;

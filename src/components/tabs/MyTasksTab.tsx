@@ -104,7 +104,11 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
   const myHistory = useMemo(
     () =>
       maintenanceHistory
-        .filter((h) => matchesAssignee(h.nguoiThucHien, currentUser))
+        .filter(
+          (h) =>
+            matchesAssignee(h.nguoiThucHien, currentUser) ||
+            matchesAssignee(h.nguoiLapBaoCao, currentUser)
+        )
         .sort((a, b) => b.ngayThucHien.localeCompare(a.ngayThucHien)),
     [maintenanceHistory, currentUser]
   );
@@ -175,26 +179,38 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
     );
   }, [myHistory, q]);
 
+  const formatNowDateTime = () => {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${now.getFullYear()} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  };
+
   const handleQuickTicketStatus = (
     ticket: Ticket,
     nextStatus: TicketStatus,
     customResultNote?: string
   ) => {
     const trimmedNote = (customResultNote || '').trim();
+    const isCompleting = nextStatus === 'Hoàn thành';
     updateTicket({
       ...ticket,
       trangThai: nextStatus,
-      ngayHoanThanh: nextStatus === 'Hoàn thành' ? getTodayISODate() : ticket.ngayHoanThanh,
-      ketQua:
-        nextStatus === 'Hoàn thành'
-          ? trimmedNote || ticket.ketQua || `Đã hoàn thành xử lý bởi ${currentUser.tenNhanVien}`
-          : ticket.ketQua,
+      ngayHoanThanh: isCompleting ? getTodayISODate() : ticket.ngayHoanThanh,
+      nguoiHoanThanh: isCompleting ? currentUser.tenNhanVien : ticket.nguoiHoanThanh,
+      thoiGianHoanThanh: isCompleting ? formatNowDateTime() : ticket.thoiGianHoanThanh,
+      ketQua: isCompleting
+        ? trimmedNote || ticket.ketQua || `Đã hoàn thành xử lý bởi ${currentUser.tenNhanVien}`
+        : ticket.ketQua,
     });
     if (completingTicketId === ticket.maTicket) {
       setCompletingTicketId(null);
       setQuickCompleteNote('');
     }
-    showToast(`Đã cập nhật Ticket ${ticket.maTicket} → ${nextStatus}`);
+    showToast(
+      isCompleting
+        ? `Đã hoàn thành Ticket ${ticket.maTicket} (Ghi nhận báo cáo bởi ${currentUser.tenNhanVien})`
+        : `Đã cập nhật Ticket ${ticket.maTicket} → ${nextStatus}`
+    );
   };
 
   return (
@@ -450,6 +466,19 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
                           <span className="truncate">
                             Phụ trách: <strong className="text-cyan-300">{t.nguoiPhuTrach}</strong>
                           </span>
+                        </div>
+                      )}
+                      {isDone && t.nguoiHoanThanh && (
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-200">
+                          <span className="inline-flex items-center gap-1 font-semibold text-emerald-300">
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            Người báo cáo hoàn thành: {t.nguoiHoanThanh}
+                          </span>
+                          {(t.thoiGianHoanThanh || t.ngayHoanThanh) && (
+                            <span className="font-mono text-[10px] text-emerald-300/80 tabular-nums">
+                              {t.thoiGianHoanThanh || formatDateVN(t.ngayHoanThanh || '')}
+                            </span>
+                          )}
                         </div>
                       )}
 
@@ -732,9 +761,17 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
                   </div>
                   <div className="font-bold text-sm text-slate-100 leading-snug">{h.tenThietBi}</div>
                   <p className="text-slate-300 line-clamp-2">{h.moTaCongViec}</p>
-                  <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                    <User className="w-3 h-3 shrink-0" />
-                    <span>{h.nguoiThucHien}</span>
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-400">
+                    <span className="inline-flex items-center gap-1">
+                      <User className="w-3 h-3 shrink-0" />
+                      <span>Thực hiện: {h.nguoiThucHien}</span>
+                    </span>
+                    {h.nguoiLapBaoCao && (
+                      <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                        <span>Báo cáo bởi: {h.nguoiLapBaoCao}</span>
+                      </span>
+                    )}
                   </div>
                 </div>
                 <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 self-start sm:self-center shrink-0">
@@ -754,12 +791,28 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
                     {t.ngayHoanThanh && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">Xong {formatDateVN(t.ngayHoanThanh)}</span>
+                        <span className="font-mono tabular-nums">
+                          Xong {t.thoiGianHoanThanh || formatDateVN(t.ngayHoanThanh)}
+                        </span>
                       </>
                     )}
                   </div>
                   <div className="font-bold text-sm text-slate-100 leading-snug">{t.tieuDe}</div>
                   {t.ketQua && <p className="text-slate-300 line-clamp-2">Kết quả: {t.ketQua}</p>}
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-400">
+                    {t.nguoiPhuTrach && (
+                      <span className="inline-flex items-center gap-1">
+                        <User className="w-3 h-3 shrink-0 text-cyan-400" />
+                        <span>Phụ trách: {t.nguoiPhuTrach}</span>
+                      </span>
+                    )}
+                    {t.nguoiHoanThanh && (
+                      <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                        <span>Báo cáo hoàn thành bởi: {t.nguoiHoanThanh}</span>
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 self-start sm:self-center shrink-0">
                   Ticket Hoàn Thành

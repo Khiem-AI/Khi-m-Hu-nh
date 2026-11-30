@@ -71,12 +71,24 @@ export const TicketsTab: React.FC<TicketsTabProps> = ({
     return matchSearch && matchPriority && matchStatus && matchAssignee;
   });
 
+  const formatNowDateTime = () => {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${now.getFullYear()} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  };
+
   const handleQuickStatusChange = (ticket: Ticket, newStatus: TicketStatus) => {
+    const isCompleting = newStatus === 'Hoàn thành';
     updateTicket({
       ...ticket,
       trangThai: newStatus,
-      ngayHoanThanh: newStatus === 'Hoàn thành' ? getTodayISODate() : ticket.ngayHoanThanh,
+      ngayHoanThanh: isCompleting ? getTodayISODate() : ticket.ngayHoanThanh,
+      nguoiHoanThanh: isCompleting ? currentUser.tenNhanVien : ticket.nguoiHoanThanh,
+      thoiGianHoanThanh: isCompleting ? formatNowDateTime() : ticket.thoiGianHoanThanh,
     });
+    if (isCompleting) {
+      showToast(`Đã hoàn thành ${ticket.maTicket} — Ghi nhận báo cáo bởi ${currentUser.tenNhanVien}`);
+    }
   };
 
   const handleExportCSV = () => {
@@ -88,6 +100,7 @@ export const TicketsTab: React.FC<TicketsTabProps> = ({
       'Mô tả chi tiết',
       'Người phụ trách',
       'Ngày hoàn thành',
+      'Người báo cáo hoàn thành',
       'Kết quả',
       'Người lập',
       'Mức độ ưu tiên',
@@ -102,6 +115,7 @@ export const TicketsTab: React.FC<TicketsTabProps> = ({
       `"${t.moTaChiTiet.replace(/"/g, '""')}"`,
       `"${t.nguoiPhuTrach}"`,
       `"${t.ngayHoanThanh || ''}"`,
+      `"${t.nguoiHoanThanh || ''}"`,
       `"${(t.ketQua || '').replace(/"/g, '""')}"`,
       `"${t.nguoiLap}"`,
       `"${t.mucDoUuTien}"`,
@@ -421,6 +435,12 @@ export const TicketsTab: React.FC<TicketsTabProps> = ({
                     </span>
                     <span aria-hidden="true">·</span>
                     <span>Lập: {ticket.nguoiLap}</span>
+                    {ticket.nguoiGiaoViec && ticket.nguoiGiaoViec !== ticket.nguoiLap && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>Giao: {ticket.nguoiGiaoViec}</span>
+                      </>
+                    )}
                     {ticket.ngayHoanThanh && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -430,6 +450,20 @@ export const TicketsTab: React.FC<TicketsTabProps> = ({
                       </>
                     )}
                   </div>
+
+                  {ticket.trangThai === 'Hoàn thành' && ticket.nguoiHoanThanh && (
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-200">
+                      <span className="inline-flex items-center gap-1 font-semibold text-emerald-300">
+                        <CheckCircle className="w-3 h-3 shrink-0" />
+                        Báo cáo hoàn thành: {ticket.nguoiHoanThanh}
+                      </span>
+                      {ticket.thoiGianHoanThanh && (
+                        <span className="font-mono text-[10px] text-emerald-300/80 tabular-nums">
+                          {ticket.thoiGianHoanThanh}
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1.5">
@@ -586,6 +620,11 @@ export const TicketsTab: React.FC<TicketsTabProps> = ({
                             Xong: {formatDateVN(ticket.ngayHoanThanh)}
                           </div>
                         )}
+                        {ticket.trangThai === 'Hoàn thành' && ticket.nguoiHoanThanh && (
+                          <div className="text-emerald-300 text-[10px] font-sans font-semibold mt-0.5">
+                            ✓ BC: {ticket.nguoiHoanThanh}
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-3.5 px-4 text-center">
@@ -635,7 +674,7 @@ export const TicketsTab: React.FC<TicketsTabProps> = ({
                               Bắt Đầu
                             </button>
                           )}
-                          {ticket.trangThai === 'Đang xử lý' && (
+                          {(ticket.trangThai === 'Đang xử lý' || ticket.trangThai === 'Đang thực hiện') && (
                             <button
                               onClick={() => handleQuickStatusChange(ticket, 'Hoàn thành')}
                               className="px-2 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold transition whitespace-nowrap"

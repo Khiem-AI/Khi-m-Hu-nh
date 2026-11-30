@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useCMMS } from '../../context/CMMSContext';
 import { UI_TEXTS } from '../../config/uiTexts';
 import { APP_VIEW_OPTIONS, Employee, UserRole } from '../../types/cmms';
@@ -16,26 +16,61 @@ import { CameraCaptureInput } from '../common/CameraCaptureInput';
 import { SmartHorizontalScroll } from '../common/SmartHorizontalScroll';
 import {
   ShieldCheck,
+  ShieldAlert,
   Plus,
   CheckCircle2,
   Search,
-  Eye,
-  EyeOff,
+  KeyRound,
+  Lock,
   Edit,
   X,
   LayoutGrid,
   Monitor,
   Smartphone,
+  Eye,
+  EyeOff,
+  Copy,
+  Check,
+  RefreshCw,
+  AlertTriangle,
 } from 'lucide-react';
 
 export const EmployeesTab: React.FC = () => {
-  const { employees, currentUser, onlineUsers, addEmployee, updateEmployee } = useCMMS();
+  const {
+    employees,
+    currentUser,
+    onlineUsers,
+    addEmployee,
+    updateEmployee,
+    adminResetEmployeePassword,
+    fetchEmployeePasswordStatuses,
+  } = useCMMS();
+  const isAdmin = isAdminLevel(currentUser);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [onlyOnline, setOnlyOnline] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingEmployee, setEditingEmployee] = useState<Employee | null>(null);
-  const [visiblePasswords, setVisiblePasswords] = useState<{ [id: string]: boolean }>({});
+  const [passwordStatuses, setPasswordStatuses] = useState<
+    Record<
+      string,
+      {
+        userModified: boolean;
+        resetByAdmin?: boolean;
+        resetBy?: string | null;
+        updatedAt: string | null;
+      }
+    >
+  >({});
+  const [resetTarget, setResetTarget] = useState<Employee | null>(null);
+  const [resetNewPass, setResetNewPass] = useState('');
+  const [resetConfirmPass, setResetConfirmPass] = useState('');
+  const [showResetPass, setShowResetPass] = useState(false);
+  const [showEditPass, setShowEditPass] = useState(false);
+  const [resetCopied, setResetCopied] = useState(false);
+  const [resetError, setResetError] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [passwordBanner, setPasswordBanner] = useState<{ ok: boolean; text: string } | null>(null);
 
   // New employee state
   const [maNhanVien, setMaNhanVien] = useState('');
@@ -95,12 +130,120 @@ export const EmployeesTab: React.FC = () => {
     return true;
   });
 
-  const togglePasswordVisibility = (maNV: string) => {
-    setVisiblePasswords((prev) => ({
-      ...prev,
-      [maNV]: !prev[maNV],
-    }));
+  const refreshPasswordStatuses = async () => {
+    if (!isAdmin) return;
+    const statuses = await fetchEmployeePasswordStatuses();
+    setPasswordStatuses(statuses);
   };
+
+  useEffect(() => {
+    void refreshPasswordStatuses();
+  }, [isAdmin, employees.length]);
+
+  const generateStrongTempPassword = (): string => {
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lower = 'abcdefghijkmnopqrstuvwxyz';
+    const digits = '23456789';
+    const symbols = '@#$%&*!';
+    const all = upper + lower + digits + symbols;
+    const randomValues = new Uint32Array(10);
+    if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+      window.crypto.getRandomValues(randomValues);
+    } else {
+      for (let i = 0; i < randomValues.length; i++) {
+        randomValues[i] = Math.floor(Math.random() * 0xffffffff);
+      }
+    }
+    const chars = [
+      upper[randomValues[0] % upper.length],
+      lower[randomValues[1] % lower.length],
+      digits[randomValues[2] % digits.length],
+      symbols[randomValues[3] % symbols.length],
+    ];
+    for (let i = 4; i < 10; i++) {
+      chars.push(all[randomValues[i] % all.length]);
+    }
+    // Fisher-Yates shuffle using crypto values
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = randomValues[i] % (i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join('');
+  };
+
+  const getPasswordStrength = (pw: string): { label: string; colorClass: string; barClass: string; width: string } => {
+    const trimmed = pw.trim();
+    if (!trimmed) return { label: '', colorClass: 'text-slate-400', barClass: 'bg-slate-700', width: '0%' };
+    let score = 0;
+    if (trimmed.length >= 6) score += 1;
+    if (trimmed.length >= 8) score += 1;
+    if (/[A-Z]/.test(trimmed) && /[a-z]/.test(trimmed)) score += 1;
+    if (/\d/.test(trimmed)) score += 1;
+    if (/[^A-Za-z0-9]/.test(trimmed)) score += 1;
+    if (trimmed.length < 6 || score <= 1) {
+      return { label: 'Yếu (nên ≥ 8 ký tự)', colorClass: 'text-rose-400', barClass: 'bg-rose-500', width: '33%' };
+    }
+    if (score <= 3) {
+      return { label: 'Trung bình', colorClass: 'text-amber-400', barClass: 'bg-amber-500', width: '66%' };
+    }
+    return { label: 'Mạnh', colorClass: 'text-emerald-400', barClass: 'bg-emerald-500', width: '100%' };
+  };
+
+  const openResetModal = (emp: Employee) => {
+    setPasswordBanner(null);
+    setResetError('');
+    setResetNewPass('');
+    setResetConfirmPass('');
+    setShowResetPass(false);
+    setResetCopied(false);
+    setResetTarget(emp);
+  };
+
+  const handleCopyTempPassword = async () => {
+    const clean = resetNewPass.trim();
+    if (!clean) return;
+    try {
+      await navigator.clipboard.writeText(clean);
+      setResetCopied(true);
+      setTimeout(() => setResetCopied(false), 2000);
+    } catch {
+      setResetError('Trình duyệt không hỗ trợ sao chép tự động. Vui lòng chọn và sao chép thủ công.');
+    }
+  };
+
+  const handleQuickPasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !resetTarget) return;
+    setResetError('');
+    const cleanPass = resetNewPass.trim();
+    const cleanConfirm = resetConfirmPass.trim();
+    if (cleanPass.length < 4 || cleanPass.length > 128) {
+      setResetError('Mật khẩu đặt lại phải có từ 4 đến 128 ký tự.');
+      return;
+    }
+    if (cleanPass !== cleanConfirm) {
+      setResetError('Mật khẩu xác nhận không khớp. Vui lòng kiểm tra lại.');
+      return;
+    }
+    setResetBusy(true);
+    const res = await adminResetEmployeePassword(resetTarget.maNhanVien, cleanPass);
+    setResetBusy(false);
+    if (res.success) {
+      setPasswordBanner({ ok: true, text: res.message });
+      setResetNewPass('');
+      setResetConfirmPass('');
+      setShowResetPass(false);
+      setResetCopied(false);
+      setResetTarget(null);
+      await refreshPasswordStatuses();
+    } else {
+      setResetError(res.message);
+    }
+  };
+
+  const defaultPasswordCount = isAdmin
+    ? employees.filter((e) => !passwordStatuses[e.maNhanVien.trim().toUpperCase()]?.userModified).length
+    : 0;
 
   const isAdminRole = (role: UserRole, empCode?: string) =>
     role === 'Owner' ||
@@ -145,8 +288,10 @@ export const EmployeesTab: React.FC = () => {
   };
 
   const handleOpenEdit = (emp: Employee) => {
+    if (!isAdminLevel(currentUser)) return;
     setEditingEmployee(emp);
-    setEditPassword(emp.password || '123456');
+    setEditPassword('');
+    setShowEditPass(false);
     setEditChucVu(emp.chucVu);
     setEditPhone(emp.soDienThoai);
     setEditEmail(emp.email);
@@ -167,9 +312,15 @@ export const EmployeesTab: React.FC = () => {
     setEditAllowedViews(getEffectiveAllowedViews(emp));
   };
 
-  const handleSaveEdit = (e: React.FormEvent) => {
+  const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingEmployee) return;
+    if (!isAdminLevel(currentUser) || !editingEmployee) return;
+
+    const trimmedNewPass = editPassword.trim();
+    if (trimmedNewPass && trimmedNewPass.length < 4) {
+      setPasswordBanner({ ok: false, text: 'Mật khẩu đặt lại phải có ít nhất 4 ký tự.' });
+      return;
+    }
 
     const allowAdminViews = isAdminRole(editChucVu, editingEmployee.maNhanVien);
     const costRestricted = isCostRestrictedRole(editChucVu, editingEmployee.maNhanVien);
@@ -215,17 +366,26 @@ export const EmployeesTab: React.FC = () => {
       phongBan: editPhongBan.trim() || undefined,
       ngayNghiPhepNam: Math.max(0, Math.min(365, Number(editNghiPhepNam) || 0)),
       ngayNghiPhepDaDung: Math.max(0, Math.min(365, Number(editNghiPhepDaDung) || 0)),
-      password: editPassword,
       anhDaiDien: editAnhDaiDien || editingEmployee.anhDaiDien,
       quyenHan: sanitizedRules,
       allowedViews: sanitizedViews.length > 0 ? sanitizedViews : ['dashboard'],
     });
 
+    if (trimmedNewPass) {
+      const resetRes = await adminResetEmployeePassword(editingEmployee.maNhanVien, trimmedNewPass);
+      setPasswordBanner({ ok: resetRes.success, text: resetRes.message });
+      if (resetRes.success) {
+        await refreshPasswordStatuses();
+      }
+    }
+
+    setEditPassword('');
     setEditingEmployee(null);
   };
 
   const handleAddSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isAdminLevel(currentUser)) return;
     if (!maNhanVien.trim() || !tenNhanVien.trim()) return;
 
     const defaultRules =
@@ -252,8 +412,11 @@ export const EmployeesTab: React.FC = () => {
       finalNewRules.push('DENY_MONTHLY_REPORT');
     }
 
+    const newEmpCode = maNhanVien.trim().toUpperCase();
+    const initialPass = (password || '123456').trim();
+
     addEmployee({
-      maNhanVien: maNhanVien.trim().toUpperCase(),
+      maNhanVien: newEmpCode,
       tenNhanVien: tenNhanVien.trim(),
       date: getTodayISODate(),
       chucVu,
@@ -265,14 +428,20 @@ export const EmployeesTab: React.FC = () => {
       ngayNghiPhepDaDung: 0,
       soDienThoai,
       email,
-      username: maNhanVien.trim().toUpperCase(),
-      password: password || '123456',
+      username: newEmpCode,
+      password: initialPass,
       quyenHan: finalNewRules,
       allowedViews: sanitizedNewViews.length > 0 ? sanitizedNewViews : ['dashboard'],
       anhDaiDien:
         anhDaiDien ||
         'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80',
     });
+
+    if (initialPass.length >= 4) {
+      void adminResetEmployeePassword(newEmpCode, initialPass).then(() => {
+        void refreshPasswordStatuses();
+      });
+    }
 
     setMaNhanVien('');
     setTenNhanVien('');
@@ -318,14 +487,38 @@ export const EmployeesTab: React.FC = () => {
           </h2>
         </div>
 
-        <button
-          onClick={() => setShowAddModal(true)}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-semibold shadow-lg shadow-indigo-900/30 transition self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          Thêm Nhân Viên
-        </button>
+        {isAdminLevel(currentUser) && (
+          <button
+            onClick={() => setShowAddModal(true)}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-semibold shadow-lg shadow-indigo-900/30 transition self-start sm:self-auto"
+          >
+            <Plus className="w-4 h-4" />
+            Thêm Nhân Viên
+          </button>
+        )}
       </div>
+
+      {passwordBanner && (
+        <div
+          className={`p-3.5 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 ${
+            passwordBanner.ok
+              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+              : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <KeyRound className="w-4 h-4 shrink-0" />
+            <span>{passwordBanner.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPasswordBanner(null)}
+            className="opacity-75 hover:opacity-100"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Active User Card */}
       <div className="p-5 rounded-2xl bg-gradient-to-r from-slate-900 via-indigo-950/40 to-slate-900 border border-indigo-500/30 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -412,6 +605,44 @@ export const EmployeesTab: React.FC = () => {
         </div>
       </div>
 
+      {/* Admin Security Warning Banner */}
+      {isAdmin && (
+        <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-amber-300 font-bold text-sm">
+              <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0" />
+              <span>Cảnh Báo Bảo Mật Quản Lý Tài Khoản &amp; Mật Khẩu</span>
+            </div>
+            {defaultPasswordCount > 0 && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-200 border border-amber-500/40 text-[11px] font-bold">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                {defaultPasswordCount} tài khoản đang dùng mật khẩu mặc định
+              </span>
+            )}
+          </div>
+          <ul className="space-y-1 text-slate-300 text-[11px] leading-relaxed pl-1">
+            <li className="flex items-start gap-2">
+              <span className="text-amber-400 font-bold mt-0.5">•</span>
+              <span>
+                Mật khẩu người dùng được <strong className="text-slate-100">mã hóa một chiều (scrypt)</strong> trên máy chủ — hệ thống không lưu và không hiển thị mật khẩu gốc dưới dạng văn bản thuần để bảo vệ an toàn tài khoản.
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <span className="text-amber-400 font-bold mt-0.5">•</span>
+              <span>
+                Khi nhân viên quên mật khẩu hoặc cần reset, Admin sử dụng nút <strong className="text-amber-300">&ldquo;Đặt lại mật khẩu&rdquo;</strong>, gửi mật khẩu tạm qua kênh riêng tư (không gửi vào nhóm công khai) và yêu cầu nhân viên tự đổi lại ngay trong <strong className="text-slate-100">Hồ Sơ Cá Nhân</strong>.
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <span className="text-amber-400 font-bold mt-0.5">•</span>
+              <span>
+                Mọi thao tác đặt lại mật khẩu đều tự động <strong className="text-slate-100">đăng xuất các phiên cũ</strong> của tài khoản đó và được ghi nhận chi tiết trong <strong className="text-slate-100">Nhật Ký Hệ Thống</strong>.
+              </span>
+            </li>
+          </ul>
+        </div>
+      )}
+
       {/* Employees Table */}
       <div className="rounded-2xl bg-slate-900/90 border border-slate-800 overflow-hidden shadow-xl">
         <div className="p-4 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -450,7 +681,7 @@ export const EmployeesTab: React.FC = () => {
                 <th className="py-3 px-4">Họ Và Tên</th>
                 <th className="py-3 px-4">Chức Vụ</th>
                 <th className="py-3 px-4">Ngày Vào & Phép Năm</th>
-                <th className="py-3 px-4">Mật Khẩu</th>
+                <th className="py-3 px-4">Bảo Mật Mật Khẩu</th>
                 <th className="py-3 px-4">View Được Phép Xem</th>
                 <th className="py-3 px-4">Email</th>
                 <th className="py-3 px-4 text-right">Thao Tác</th>
@@ -460,8 +691,7 @@ export const EmployeesTab: React.FC = () => {
               {filtered.map((emp) => {
                 const isActive = currentUser.maNhanVien === emp.maNhanVien;
                 const onlineInfo = onlineByCode.get(emp.maNhanVien.trim().toUpperCase());
-                const isPassVisible = visiblePasswords[emp.maNhanVien];
-                const empPass = emp.password || '123456';
+                const passStatus = passwordStatuses[emp.maNhanVien.trim().toUpperCase()];
                 const effectiveViews = getEffectiveAllowedViews(emp);
 
                 return (
@@ -537,16 +767,49 @@ export const EmployeesTab: React.FC = () => {
                       </div>
                     </td>
                     <td className="py-3.5 px-4 whitespace-nowrap">
-                      <div className="flex items-center gap-1.5 font-mono text-slate-300">
-                        <span>{isPassVisible ? empPass : '••••••••'}</span>
-                        <button
-                          type="button"
-                          onClick={() => togglePasswordVisibility(emp.maNhanVien)}
-                          className="p-1 text-slate-500 hover:text-slate-300 transition"
-                          title={isPassVisible ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                        >
-                          {isPassVisible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                        </button>
+                      <div className="space-y-0.5">
+                        {isAdmin ? (
+                          passStatus?.resetByAdmin ? (
+                            <>
+                              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-cyan-300">
+                                <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                                <span>Admin đã đặt lại (Mã hóa)</span>
+                              </div>
+                              {passStatus.updatedAt && (
+                                <div className="text-[10px] font-mono text-slate-400">
+                                  {new Date(passStatus.updatedAt).toLocaleString('vi-VN')}
+                                </div>
+                              )}
+                              {passStatus.resetBy && (
+                                <div className="text-[10px] text-slate-500">
+                                  Bởi: {passStatus.resetBy}
+                                </div>
+                              )}
+                            </>
+                          ) : passStatus?.userModified ? (
+                            <>
+                              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-400">
+                                <Lock className="w-3.5 h-3.5 shrink-0" />
+                                <span>Đã tự đổi (Mã hóa)</span>
+                              </div>
+                              {passStatus.updatedAt && (
+                                <div className="text-[10px] font-mono text-slate-500">
+                                  {new Date(passStatus.updatedAt).toLocaleString('vi-VN')}
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-300">
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                              <span>Mật khẩu mặc định</span>
+                            </div>
+                          )
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                            <Lock className="w-3.5 h-3.5" />
+                            Mã hóa bảo mật
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="py-3.5 px-4">
@@ -574,14 +837,30 @@ export const EmployeesTab: React.FC = () => {
                     <td className="py-3.5 px-4 text-slate-400 whitespace-nowrap">{emp.email}</td>
                     <td className="py-3.5 px-4 text-right whitespace-nowrap">
                       <div className="flex items-center justify-end gap-2">
-                        <button
-                          onClick={() => handleOpenEdit(emp)}
-                          title="Sửa thông tin, ảnh & Phân quyền View"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition border border-slate-700 text-xs font-semibold"
-                        >
-                          <Edit className="w-3.5 h-3.5" />
-                          Sửa / Quyền View
-                        </button>
+                        {isAdmin &&
+                          !isActive &&
+                          (emp.maNhanVien.trim().toUpperCase() !== 'ID1460' ||
+                            currentUser.maNhanVien.trim().toUpperCase() === 'ID1460') && (
+                            <button
+                              type="button"
+                              onClick={() => openResetModal(emp)}
+                              title="Đặt lại mật khẩu mới cho nhân viên khi họ quên hoặc cần reset"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 transition border border-amber-500/30 text-xs font-semibold"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                              Đặt lại mật khẩu
+                            </button>
+                          )}
+                        {isAdmin && (
+                          <button
+                            onClick={() => handleOpenEdit(emp)}
+                            title="Sửa thông tin, ảnh & Phân quyền View"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition border border-slate-700 text-xs font-semibold"
+                          >
+                            <Edit className="w-3.5 h-3.5" />
+                            Sửa / Quyền View
+                          </button>
+                        )}
                         {isActive && (
                           <span className="inline-flex items-center gap-1 text-emerald-400 font-bold text-xs bg-emerald-950/60 px-2.5 py-1 rounded-lg border border-emerald-800">
                             <CheckCircle2 className="w-3.5 h-3.5" />
@@ -674,15 +953,32 @@ export const EmployeesTab: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="text-xs text-slate-300 font-semibold block mb-1">Mật khẩu mới</label>
-                  <input
-                    type="text"
-                    value={editPassword}
-                    onChange={(e) => setEditPassword(e.target.value)}
-                    placeholder="Nhập mật khẩu..."
-                    required
-                    className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
-                  />
+                  <label className="text-xs text-slate-300 font-semibold block mb-1">
+                    Đặt lại mật khẩu mới (để trống nếu giữ nguyên)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showEditPass ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      value={editPassword}
+                      onChange={(e) => setEditPassword(e.target.value)}
+                      placeholder="Nhập mật khẩu mới (≥ 4 ký tự) để đặt lại..."
+                      className="w-full pl-3 pr-9 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowEditPass((prev) => !prev)}
+                      title={showEditPass ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                    >
+                      {showEditPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    {passwordStatuses[editingEmployee.maNhanVien.trim().toUpperCase()]?.userModified
+                      ? 'Mật khẩu hiện tại đã được mã hóa bảo mật 1 chiều (không thể xem lại). Nhập vào đây để đặt lại mật khẩu mới nếu nhân viên quên.'
+                      : 'Nhập mật khẩu mới nếu muốn thay đổi mật khẩu mặc định ban đầu.'}
+                  </p>
                 </div>
 
                 <div>
@@ -1189,6 +1485,231 @@ export const EmployeesTab: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Admin Password Reset Modal */}
+      {isAdmin && resetTarget && (() => {
+        const targetStatus = passwordStatuses[resetTarget.maNhanVien.trim().toUpperCase()];
+        const strength = getPasswordStrength(resetNewPass);
+        const confirmMismatch =
+          resetConfirmPass.length > 0 && resetNewPass.trim() !== resetConfirmPass.trim();
+
+        return (
+          <div
+            onClick={() => !resetBusy && setResetTarget(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-6 space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
+                    <KeyRound className="w-5 h-5 text-amber-400" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-slate-100">Đặt Lại Mật Khẩu Người Dùng</h3>
+                    <p className="text-xs text-slate-400">
+                      {resetTarget.tenNhanVien} • <span className="font-mono text-indigo-300">{resetTarget.maNhanVien}</span>
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={resetBusy}
+                  onClick={() => setResetTarget(null)}
+                  className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Target User Info Summary */}
+              <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-xs">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src={
+                      resetTarget.anhDaiDien ||
+                      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80'
+                    }
+                    alt={resetTarget.tenNhanVien}
+                    className="w-9 h-9 rounded-full object-cover border border-slate-700 shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-100 truncate">{resetTarget.tenNhanVien}</div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      {resetTarget.chucVu} • {resetTarget.email || 'Chưa có email'}
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 border ${
+                    targetStatus?.userModified
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                  }`}
+                >
+                  {targetStatus?.resetByAdmin
+                    ? 'Admin đã reset'
+                    : targetStatus?.userModified
+                    ? 'Đã tự đổi'
+                    : 'Mặc định'}
+                </span>
+              </div>
+
+              {/* Security Notice */}
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200/90 leading-relaxed flex items-start gap-2">
+                <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  Mật khẩu cũ được mã hóa một chiều nên không thể xem lại. Sau khi đặt lại, toàn bộ phiên đăng nhập cũ của <strong>{resetTarget.maNhanVien}</strong> sẽ tự động bị đăng xuất. Hãy gửi mật khẩu mới qua kênh riêng tư và nhắc nhân viên đổi lại ngay trong <strong>Hồ Sơ Cá Nhân</strong>.
+                </span>
+              </div>
+
+              {resetError && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-medium flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{resetError}</span>
+                </div>
+              )}
+
+              <form onSubmit={handleQuickPasswordReset} className="space-y-3.5">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs text-slate-300 font-semibold">
+                      Mật khẩu mới (tối thiểu 4 ký tự) *
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const generated = generateStrongTempPassword();
+                          setResetNewPass(generated);
+                          setResetConfirmPass(generated);
+                          setShowResetPass(true);
+                          setResetCopied(false);
+                          setResetError('');
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 text-[11px] font-semibold transition"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        Tạo ngẫu nhiên
+                      </button>
+                      {resetNewPass.trim().length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyTempPassword()}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-semibold transition"
+                        >
+                          {resetCopied ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-400" />
+                              <span className="text-emerald-300">Đã chép</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>Sao chép</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="relative">
+                    <input
+                      type={showResetPass ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      required
+                      minLength={4}
+                      maxLength={128}
+                      value={resetNewPass}
+                      onChange={(e) => {
+                        setResetNewPass(e.target.value);
+                        setResetError('');
+                      }}
+                      placeholder="Nhập mật khẩu tạm mới..."
+                      className="w-full pl-3 pr-9 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetPass((prev) => !prev)}
+                      title={showResetPass ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                    >
+                      {showResetPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  {resetNewPass.trim().length > 0 && (
+                    <div className="space-y-1 pt-0.5">
+                      <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-200 ${strength.barClass}`}
+                          style={{ width: strength.width }}
+                        />
+                      </div>
+                      <div className={`text-[10px] font-semibold ${strength.colorClass}`}>
+                        Độ mạnh mật khẩu: {strength.label}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs text-slate-300 font-semibold block">
+                    Xác nhận mật khẩu mới *
+                  </label>
+                  <input
+                    type={showResetPass ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    required
+                    minLength={4}
+                    maxLength={128}
+                    value={resetConfirmPass}
+                    onChange={(e) => {
+                      setResetConfirmPass(e.target.value);
+                      setResetError('');
+                    }}
+                    placeholder="Nhập lại mật khẩu mới để xác nhận..."
+                    className={`w-full px-3 py-2 rounded-xl bg-slate-800 border text-slate-100 text-sm font-mono focus:outline-none focus:ring-2 ${
+                      confirmMismatch
+                        ? 'border-rose-500 focus:ring-rose-500'
+                        : 'border-slate-700 focus:ring-amber-500'
+                    }`}
+                  />
+                  {confirmMismatch && (
+                    <p className="text-[11px] text-rose-400 font-medium">
+                      Mật khẩu xác nhận chưa khớp với mật khẩu mới.
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                  <button
+                    type="button"
+                    disabled={resetBusy}
+                    onClick={() => setResetTarget(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={
+                      resetBusy ||
+                      resetNewPass.trim().length < 4 ||
+                      resetNewPass.trim() !== resetConfirmPass.trim()
+                    }
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-bold shadow-lg shadow-amber-900/30 transition"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    {resetBusy ? 'Đang cập nhật...' : 'Xác Nhận Đặt Lại Mật Khẩu'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

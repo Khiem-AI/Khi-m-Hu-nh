@@ -26,7 +26,7 @@ interface WaterMeterRow {
   name: string;
   code: string; // P1, P2, CHILLER, DI, UONG, THAI_RA, DI_RUA, DI_XA
   oldReading: number;
-  newReading: number;
+  newReading: number | null;
 }
 
 export const WaterRecordingModal: React.FC<WaterRecordingModalProps> = ({
@@ -73,79 +73,72 @@ export const WaterRecordingModal: React.FC<WaterRecordingModalProps> = ({
     return defaultVal;
   };
 
-  // State 8 đồng hồ nước thực tế
-  const [meterRows, setMeterRows] = useState<WaterMeterRow[]>(() => {
-    return [
-      {
-        name: 'ĐỒNG HỒ NƯỚC TỔNG (P1) (m3)',
-        code: 'P1',
-        oldReading: getLatestReading('ĐỒNG HỒ NƯỚC TỔNG (P1) (m3)', 45800),
-        newReading: getLatestReading('ĐỒNG HỒ NƯỚC TỔNG (P1) (m3)', 45800),
-      },
-      {
-        name: 'ĐỒNG HỒ NƯỚC TƯỚI CỎ (P2) (m3)',
-        code: 'P2',
-        oldReading: getLatestReading('ĐỒNG HỒ NƯỚC TƯỚI CỎ (P2) (m3)', 12400),
-        newReading: getLatestReading('ĐỒNG HỒ NƯỚC TƯỚI CỎ (P2) (m3)', 12400),
-      },
-      {
-        name: 'ĐỒNG HỒ NƯỚC CHILLER (m3)',
-        code: 'CHILLER',
-        oldReading: getLatestReading('ĐỒNG HỒ NƯỚC CHILLER (m3)', 8920),
-        newReading: getLatestReading('ĐỒNG HỒ NƯỚC CHILLER (m3)', 8920),
-      },
-      {
-        name: 'ĐỒNG HỒ NƯỚC DI (m3)',
-        code: 'DI',
-        oldReading: getLatestReading('ĐỒNG HỒ NƯỚC DI (m3)', 6540),
-        newReading: getLatestReading('ĐỒNG HỒ NƯỚC DI (m3)', 6540),
-      },
-      {
-        name: 'ĐỒNG HỒ NƯỚC HỆ NƯỚC UỐNG (m3)',
-        code: 'UONG',
-        oldReading: getLatestReading('ĐỒNG HỒ NƯỚC HỆ NƯỚC UỐNG (m3)', 3210),
-        newReading: getLatestReading('ĐỒNG HỒ NƯỚC HỆ NƯỚC UỐNG (m3)', 3210),
-      },
-      {
-        name: 'ĐỒNG HỒ NƯỚC THẢI ĐẦU RA (m3)',
-        code: 'THAI_RA',
-        oldReading: getLatestReading('ĐỒNG HỒ NƯỚC THẢI ĐẦU RA (m3)', 28950),
-        newReading: getLatestReading('ĐỒNG HỒ NƯỚC THẢI ĐẦU RA (m3)', 28950),
-      },
-      {
-        name: 'ĐỒNG HỒ NƯỚC THẢI ĐẦU RA DI rửa ngược (m3)',
-        code: 'DI_RUA',
-        oldReading: getLatestReading('ĐỒNG HỒ NƯỚC THẢI ĐẦU RA DI rửa ngược (m3)', 2100),
-        newReading: getLatestReading('ĐỒNG HỒ NƯỚC THẢI ĐẦU RA DI rửa ngược (m3)', 2100),
-      },
-      {
-        name: 'ĐỒNG HỒ NƯỚC THẢI ĐẦU RA DI xả tràn T103 (m3)',
-        code: 'DI_XA',
-        oldReading: getLatestReading('ĐỒNG HỒ NƯỚC THẢI ĐẦU RA DI xả tràn T103 (m3)', 980),
-        newReading: getLatestReading('ĐỒNG HỒ NƯỚC THẢI ĐẦU RA DI xả tràn T103 (m3)', 980),
-      },
-    ];
-  });
+  // Helper xây dựng danh sách 8 đồng hồ nước (chỉ số mới mặc định trống để người dùng tự nhập)
+  const buildInitialMeterRows = (): WaterMeterRow[] => [
+    {
+      name: 'ĐỒNG HỒ NƯỚC TỔNG (P1) (m3)',
+      code: 'P1',
+      oldReading: getLatestReading('ĐỒNG HỒ NƯỚC TỔNG (P1) (m3)', 45800),
+      newReading: null,
+    },
+    {
+      name: 'ĐỒNG HỒ NƯỚC TƯỚI CỎ (P2) (m3)',
+      code: 'P2',
+      oldReading: getLatestReading('ĐỒNG HỒ NƯỚC TƯỚI CỎ (P2) (m3)', 12400),
+      newReading: null,
+    },
+    {
+      name: 'ĐỒNG HỒ NƯỚC CHILLER (m3)',
+      code: 'CHILLER',
+      oldReading: getLatestReading('ĐỒNG HỒ NƯỚC CHILLER (m3)', 8920),
+      newReading: null,
+    },
+    {
+      name: 'ĐỒNG HỒ NƯỚC DI (m3)',
+      code: 'DI',
+      oldReading: getLatestReading('ĐỒNG HỒ NƯỚC DI (m3)', 6540),
+      newReading: null,
+    },
+    {
+      name: 'ĐỒNG HỒ NƯỚC HỆ NƯỚC UỐNG (m3)',
+      code: 'UONG',
+      oldReading: getLatestReading('ĐỒNG HỒ NƯỚC HỆ NƯỚC UỐNG (m3)', 3210),
+      newReading: null,
+    },
+    {
+      name: 'ĐỒNG HỒ NƯỚC THẢI ĐẦU RA (m3)',
+      code: 'THAI_RA',
+      oldReading: getLatestReading('ĐỒNG HỒ NƯỚC THẢI ĐẦU RA (m3)', 28950),
+      newReading: null,
+    },
+    {
+      name: 'ĐỒNG HỒ NƯỚC THẢI ĐẦU RA DI rửa ngược (m3)',
+      code: 'DI_RUA',
+      oldReading: getLatestReading('ĐỒNG HỒ NƯỚC THẢI ĐẦU RA DI rửa ngược (m3)', 2100),
+      newReading: null,
+    },
+    {
+      name: 'ĐỒNG HỒ NƯỚC THẢI ĐẦU RA DI xả tràn T103 (m3)',
+      code: 'DI_XA',
+      oldReading: getLatestReading('ĐỒNG HỒ NƯỚC THẢI ĐẦU RA DI xả tràn T103 (m3)', 980),
+      newReading: null,
+    },
+  ];
 
-  // State Chốt Nước Hàng Tháng
+  // State 8 đồng hồ nước thực tế
+  const [meterRows, setMeterRows] = useState<WaterMeterRow[]>(() => buildInitialMeterRows());
+
+  // State Chốt Nước Hàng Tháng (ô nhập mặc định trống khi tạo mới)
   const currentMonthStr = useMemo(() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   }, []);
   const [selectedMonth, setSelectedMonth] = useState(currentMonthStr);
-  const [monthlyWaterM3, setMonthlyWaterM3] = useState<number>(4750);
-  const [monthlyWaterVNDInput, setMonthlyWaterVNDInput] = useState<number>(() =>
-    Math.round(4750 * tariffConfig.waterVNDPerM3)
-  );
-  const [monthlyWaterUSDInput, setMonthlyWaterUSDInput] = useState<number>(() =>
-    Math.round((4750 * tariffConfig.waterVNDPerM3) / (tariffConfig.usdToVndRate || 25400))
-  );
-  const [monthlySewageVNDInput, setMonthlySewageVNDInput] = useState<number>(() =>
-    Math.round(4750 * 0.8 * tariffConfig.sewageVNDPerM3)
-  );
-  const [monthlySewageUSDInput, setMonthlySewageUSDInput] = useState<number>(() =>
-    Math.round((4750 * 0.8 * tariffConfig.sewageVNDPerM3) / (tariffConfig.usdToVndRate || 25400))
-  );
+  const [monthlyWaterM3, setMonthlyWaterM3] = useState<number | null>(null);
+  const [monthlyWaterVNDInput, setMonthlyWaterVNDInput] = useState<number>(0);
+  const [monthlyWaterUSDInput, setMonthlyWaterUSDInput] = useState<number>(0);
+  const [monthlySewageVNDInput, setMonthlySewageVNDInput] = useState<number>(0);
+  const [monthlySewageUSDInput, setMonthlySewageUSDInput] = useState<number>(0);
   const [monthlyError, setMonthlyError] = useState('');
   const [monthlySuccess, setMonthlySuccess] = useState(false);
 
@@ -176,6 +169,9 @@ export const WaterRecordingModal: React.FC<WaterRecordingModalProps> = ({
     setDailySuccess(false);
     setMonthlyError('');
     setMonthlySuccess(false);
+    setNgayChotDaily(todayStr);
+    setNguoiGhiDaily(currentUser.tenNhanVien || 'Khiêm Huỳnh');
+    setMeterRows(buildInitialMeterRows());
 
     if (editingRecord) {
       setActiveTab('monthly');
@@ -188,8 +184,8 @@ export const WaterRecordingModal: React.FC<WaterRecordingModalProps> = ({
     } else {
       setActiveTab(initialMode);
       setSelectedMonth(currentMonthStr);
-      setMonthlyWaterM3(4750);
-      recalcMonthlyCosts(4750);
+      setMonthlyWaterM3(null);
+      recalcMonthlyCosts(0);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialMode, editingRecord, currentMonthStr]);
@@ -199,14 +195,19 @@ export const WaterRecordingModal: React.FC<WaterRecordingModalProps> = ({
   // Tính tiêu thụ P1 & P2
   const p1Row = meterRows.find((r) => r.code === 'P1');
   const p2Row = meterRows.find((r) => r.code === 'P2');
-  const p1Consumption = p1Row ? Math.max(0, p1Row.newReading - p1Row.oldReading) : 0;
-  const p2Consumption = p2Row ? Math.max(0, p2Row.newReading - p2Row.oldReading) : 0;
+  const p1Consumption =
+    p1Row && p1Row.newReading !== null ? Math.max(0, p1Row.newReading - p1Row.oldReading) : 0;
+  const p2Consumption =
+    p2Row && p2Row.newReading !== null ? Math.max(0, p2Row.newReading - p2Row.oldReading) : 0;
+  const hasP1AndP2 = Boolean(
+    p1Row && p1Row.newReading !== null && p2Row && p2Row.newReading !== null
+  );
 
   // ĐỒNG HỒ NƯỚC SINH HOẠT: lấy kết quả (P1 - P2)
   const domesticWaterConsumption = Math.max(0, p1Consumption - p2Consumption);
 
   // Xử lý thay đổi số mới của đồng hồ
-  const handleMeterNewChange = (code: string, val: number) => {
+  const handleMeterNewChange = (code: string, val: number | null) => {
     setMeterRows((prev) => prev.map((r) => (r.code === code ? { ...r, newReading: val } : r)));
   };
 
@@ -219,7 +220,15 @@ export const WaterRecordingModal: React.FC<WaterRecordingModalProps> = ({
     e.preventDefault();
     setDailyError('');
 
-    const invalidRows = meterRows.filter((r) => r.newReading < r.oldReading);
+    const enteredRows = meterRows.filter(
+      (r): r is WaterMeterRow & { newReading: number } => r.newReading !== null
+    );
+    if (enteredRows.length === 0) {
+      setDailyError('Vui lòng nhập chỉ số mới cho ít nhất 1 đồng hồ nước trước khi lưu!');
+      return;
+    }
+
+    const invalidRows = enteredRows.filter((r) => r.newReading < r.oldReading);
     if (invalidRows.length > 0) {
       setDailyError(
         `Chỉ số mới không được nhỏ hơn chỉ số cũ (${invalidRows
@@ -233,9 +242,10 @@ export const WaterRecordingModal: React.FC<WaterRecordingModalProps> = ({
     const now = new Date();
     const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     const timestamp = `${ngayChotDaily} ${timeStr}`;
+    const recorderName = currentUser.tenNhanVien || nguoiGhiDaily;
 
-    // Lưu 8 đồng hồ thực tế
-    const batch: Omit<MeterReading, 'id' | 'tieuThu'>[] = meterRows.map((r) => ({
+    // Lưu các đồng hồ nước đã nhập chỉ số mới
+    const batch: Omit<MeterReading, 'id' | 'tieuThu'>[] = enteredRows.map((r) => ({
       timestamp,
       ngayChot: ngayChotDaily,
       nguon: r.name.includes('THẢI') ? 'Nước Tái Sử Dụng' : 'Nước Sinh hoạt',
@@ -243,20 +253,22 @@ export const WaterRecordingModal: React.FC<WaterRecordingModalProps> = ({
       chiSoCu: r.oldReading,
       chiSoMoi: r.newReading,
       donVi: 'm³',
-      nguoiGhi: nguoiGhiDaily,
+      nguoiGhi: recorderName,
     }));
 
-    // Bổ sung bản ghi tự động cho "ĐỒNG HỒ NƯỚC SINH HOẠT (P1 - P2)"
-    batch.push({
-      timestamp,
-      ngayChot: ngayChotDaily,
-      nguon: 'Nước Sinh hoạt',
-      tenDongHo: 'ĐỒNG HỒ NƯỚC SINH HOẠT [Tự Động P1 - P2] (m3)',
-      chiSoCu: 0,
-      chiSoMoi: domesticWaterConsumption,
-      donVi: 'm³',
-      nguoiGhi: `${nguoiGhiDaily} (Auto P1-P2)`,
-    });
+    // Bổ sung bản ghi tự động cho "ĐỒNG HỒ NƯỚC SINH HOẠT (P1 - P2)" khi cả P1 và P2 đều đã nhập
+    if (hasP1AndP2) {
+      batch.push({
+        timestamp,
+        ngayChot: ngayChotDaily,
+        nguon: 'Nước Sinh hoạt',
+        tenDongHo: 'ĐỒNG HỒ NƯỚC SINH HOẠT [Tự Động P1 - P2] (m3)',
+        chiSoCu: 0,
+        chiSoMoi: domesticWaterConsumption,
+        donVi: 'm³',
+        nguoiGhi: `${recorderName} (Auto P1-P2)`,
+      });
+    }
 
     addBatchMeterReadings(batch);
     setDailySuccess(true);
@@ -267,7 +279,8 @@ export const WaterRecordingModal: React.FC<WaterRecordingModalProps> = ({
   };
 
   // Tính toán số liệu chốt tháng: Lượng nước thải = 80% Lượng nước sinh hoạt
-  const monthlySewageM3 = Math.round(monthlyWaterM3 * 0.8 * 10) / 10;
+  const monthlyWaterNum = monthlyWaterM3 ?? 0;
+  const monthlySewageM3 = Math.round(monthlyWaterNum * 0.8 * 10) / 10;
   const monthlyWaterVND = monthlyWaterVNDInput;
   const monthlyWaterUSD = monthlyWaterUSDInput;
   const monthlySewageVND = monthlySewageVNDInput;
@@ -279,6 +292,11 @@ export const WaterRecordingModal: React.FC<WaterRecordingModalProps> = ({
   const handleSaveMonthly = (e: React.FormEvent) => {
     e.preventDefault();
     setMonthlyError('');
+
+    if (monthlyWaterM3 === null || monthlyWaterM3 <= 0) {
+      setMonthlyError('Vui lòng nhập lượng nước sinh hoạt chốt tháng lớn hơn 0 m³.');
+      return;
+    }
 
     const existing = waterMonthly.find((w) => w.month === selectedMonth);
     if ((editingRecord || existing) && !isAdmin) {
@@ -469,7 +487,8 @@ export const WaterRecordingModal: React.FC<WaterRecordingModalProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-800/80 bg-slate-900/50">
                   {meterRows.map((row) => {
-                    const consumption = row.newReading - row.oldReading;
+                    const consumption =
+                      row.newReading !== null ? row.newReading - row.oldReading : null;
                     const isP = row.code === 'P1' || row.code === 'P2';
 
                     return (
@@ -503,12 +522,15 @@ export const WaterRecordingModal: React.FC<WaterRecordingModalProps> = ({
                         <td className="py-2.5 px-3.5 text-right">
                           <NumericInput
                             value={row.newReading}
-                            onChange={(v) => handleMeterNewChange(row.code, v)}
+                            onNullableChange={(v) => handleMeterNewChange(row.code, v)}
+                            placeholder="Nhập số mới..."
                             className="text-right text-xs py-1 font-bold border-cyan-500/60 text-cyan-200"
                           />
                         </td>
                         <td className="py-2.5 px-3.5 text-right font-mono font-bold">
-                          {consumption < 0 ? (
+                          {consumption === null ? (
+                            <span className="text-slate-500 text-xs">—</span>
+                          ) : consumption < 0 ? (
                             <span className="text-rose-400 text-xs">Lỗi âm</span>
                           ) : (
                             <span className="text-emerald-400 text-sm">
@@ -594,10 +616,11 @@ export const WaterRecordingModal: React.FC<WaterRecordingModalProps> = ({
                 </label>
                 <NumericInput
                   value={monthlyWaterM3}
-                  onChange={(v) => {
+                  onNullableChange={(v) => {
                     setMonthlyWaterM3(v);
-                    recalcMonthlyCosts(v);
+                    recalcMonthlyCosts(v ?? 0);
                   }}
+                  placeholder="Nhập số m³..."
                   suffix="m³"
                   className="text-cyan-200 font-bold"
                 />
@@ -619,7 +642,7 @@ export const WaterRecordingModal: React.FC<WaterRecordingModalProps> = ({
                   {isAdmin && showCosts && (
                     <button
                       type="button"
-                      onClick={() => recalcMonthlyCosts(monthlyWaterM3)}
+                      onClick={() => recalcMonthlyCosts(monthlyWaterNum)}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-semibold transition"
                     >
                       <RotateCcw className="w-3 h-3" />
@@ -638,7 +661,7 @@ export const WaterRecordingModal: React.FC<WaterRecordingModalProps> = ({
                   <span className="text-xs font-bold text-blue-400 block">1. Nước Cấp Sinh Hoạt</span>
                   <div className="flex items-baseline justify-between">
                     <span className="text-xl font-black text-slate-100 font-mono">
-                      {monthlyWaterM3.toLocaleString()} <span className="text-xs text-slate-400 font-normal">m³</span>
+                      {monthlyWaterNum.toLocaleString()} <span className="text-xs text-slate-400 font-normal">m³</span>
                     </span>
                     {showCosts && (
                       <span className="text-[11px] text-slate-400">
@@ -681,7 +704,7 @@ export const WaterRecordingModal: React.FC<WaterRecordingModalProps> = ({
                 <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-amber-400 block">2. Lượng Nước Thải (80%)</span>
-                    <span className="text-[10px] text-emerald-400 font-semibold">= {monthlyWaterM3} × 80%</span>
+                    <span className="text-[10px] text-emerald-400 font-semibold">= {monthlyWaterNum} × 80%</span>
                   </div>
                   <div className="flex items-baseline justify-between">
                     <span className="text-xl font-black text-amber-300 font-mono">

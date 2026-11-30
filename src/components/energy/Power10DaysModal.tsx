@@ -63,34 +63,34 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
   const [loaiCa, setLoaiCa] = useState<string>('Ca 2');
   const [nguoiChot, setNguoiChot] = useState<string>(currentUser.tenNhanVien || 'Khiêm Huỳnh');
 
-  // EVN 3 Khung Giờ (kWh)
-  const [evnBT, setEvnBT] = useState<number>(75000);
-  const [evnCD, setEvnCD] = useState<number>(32000);
-  const [evnTD, setEvnTD] = useState<number>(18000);
+  // EVN 3 Khung Giờ (kWh) - mặc định trống khi tạo mới
+  const [evnBT, setEvnBT] = useState<number | null>(null);
+  const [evnCD, setEvnCD] = useState<number | null>(null);
+  const [evnTD, setEvnTD] = useState<number | null>(null);
 
   // Solar 2 Khung Giờ (kWh)
-  const [solarBT, setSolarBT] = useState<number>(24000);
-  const [solarCD, setSolarCD] = useState<number>(11000);
+  const [solarBT, setSolarBT] = useState<number | null>(null);
+  const [solarCD, setSolarCD] = useState<number | null>(null);
 
   // 1. Phân hệ Utility = U_Chiller + U_mChiller + U_Comp + U_Pump + U_Cooling + U_Other
-  const [uChiller, setUChiller] = useState<number>(42000);
-  const [uMChiller, setUMChiller] = useState<number>(4500);
-  const [uComp, setUComp] = useState<number>(21500);
-  const [uPump, setUPump] = useState<number>(8500);
-  const [uCooling, setUCooling] = useState<number>(6800);
-  const [uOther, setUOther] = useState<number>(2200);
+  const [uChiller, setUChiller] = useState<number | null>(null);
+  const [uMChiller, setUMChiller] = useState<number | null>(null);
+  const [uComp, setUComp] = useState<number | null>(null);
+  const [uPump, setUPump] = useState<number | null>(null);
+  const [uCooling, setUCooling] = useState<number | null>(null);
+  const [uOther, setUOther] = useState<number | null>(null);
 
   // 2. Phân hệ Production = P_Lighting + P_ACMV + P_Equipment
-  const [pLighting, setPLighting] = useState<number>(5400);
-  const [pAcmv, setPAcmv] = useState<number>(18500);
-  const [pEquipment, setPEquipment] = useState<number>(31200);
+  const [pLighting, setPLighting] = useState<number | null>(null);
+  const [pAcmv, setPAcmv] = useState<number | null>(null);
+  const [pEquipment, setPEquipment] = useState<number | null>(null);
 
   // 3. Phân hệ Office = O_ACMV + O_Socket + O_Kit + O_Server + O_Lighting
-  const [oAcmv, setOAcmv] = useState<number>(5800);
-  const [oSocket, setOSocket] = useState<number>(3200);
-  const [oKit, setOKit] = useState<number>(1800);
-  const [oServer, setOServer] = useState<number>(5200);
-  const [oLighting, setOLighting] = useState<number>(3500);
+  const [oAcmv, setOAcmv] = useState<number | null>(null);
+  const [oSocket, setOSocket] = useState<number | null>(null);
+  const [oKit, setOKit] = useState<number | null>(null);
+  const [oServer, setOServer] = useState<number | null>(null);
+  const [oLighting, setOLighting] = useState<number | null>(null);
 
   const [activeAreaTab, setActiveAreaTab] = useState<'ALL' | 'UTILITY' | 'PRODUCTION' | 'OFFICE'>('ALL');
   const [errorMsg, setErrorMsg] = useState('');
@@ -142,45 +142,48 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
       setNgayLamViec(10);
       setLoaiCa('Ca 2');
       setNguoiChot(currentUser.tenNhanVien || 'Khiêm Huỳnh');
-      setEvnBT(75000);
-      setEvnCD(32000);
-      setEvnTD(18000);
-      setSolarBT(24000);
-      setSolarCD(11000);
-      setUChiller(42000);
-      setUMChiller(4500);
-      setUComp(21500);
-      setUPump(8500);
-      setUCooling(6800);
-      setUOther(2200);
-      setPLighting(5400);
-      setPAcmv(18500);
-      setPEquipment(31200);
-      setOAcmv(5800);
-      setOSocket(3200);
-      setOKit(1800);
-      setOServer(5200);
-      setOLighting(3500);
+      setEvnBT(null);
+      setEvnCD(null);
+      setEvnTD(null);
+      setSolarBT(null);
+      setSolarCD(null);
+      setUChiller(null);
+      setUMChiller(null);
+      setUComp(null);
+      setUPump(null);
+      setUCooling(null);
+      setUOther(null);
+      setPLighting(null);
+      setPAcmv(null);
+      setPEquipment(null);
+      setOAcmv(null);
+      setOSocket(null);
+      setOKit(null);
+      setOServer(null);
+      setOLighting(null);
     }
   }, [isOpen, editingRecord, nextPeriodSuggestion, currentUser.tenNhanVien]);
 
   if (!isOpen) return null;
 
+  const num = (v: number | null) => v ?? 0;
+
   // Tính tổng EVN, Solar & Chu kỳ
-  const totalEvn = evnBT + evnCD + evnTD;
-  const totalSolar = solarBT + solarCD;
+  const totalEvn = num(evnBT) + num(evnCD) + num(evnTD);
+  const totalSolar = num(solarBT) + num(solarCD);
   const grandTotal = totalEvn + totalSolar;
   const tbNgay = ngayLamViec > 0 ? Math.round(grandTotal / ngayLamViec) : 0;
 
   // Tính tổng 3 Phân Vùng theo đúng công thức yêu cầu:
   // Utility = U_Chiller + U_mChiller + U_Comp + U_Pump + U_Cooling + U_Other
-  const totalUtility = uChiller + uMChiller + uComp + uPump + uCooling + uOther;
+  const totalUtility =
+    num(uChiller) + num(uMChiller) + num(uComp) + num(uPump) + num(uCooling) + num(uOther);
 
   // Production = P_Lighting + P_ACMV + P_Equipment
-  const totalProduction = pLighting + pAcmv + pEquipment;
+  const totalProduction = num(pLighting) + num(pAcmv) + num(pEquipment);
 
   // Office = O_ACMV + O_Socket + O_Kit + O_Server + O_Lighting
-  const totalOffice = oAcmv + oSocket + oKit + oServer + oLighting;
+  const totalOffice = num(oAcmv) + num(oSocket) + num(oKit) + num(oServer) + num(oLighting);
 
   const totalAllAreas = totalUtility + totalProduction + totalOffice;
   const areaDifference = totalAllAreas - grandTotal;
@@ -215,26 +218,26 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
       ngayLamViec,
       loaiCa,
       tbNgayKwh: tbNgay,
-      evnBT,
-      evnCD,
-      evnTD,
-      solarBT,
-      solarCD,
-      pLighting,
-      pAcmv,
-      pEquipment,
-      uChiller,
-      uMChiller,
-      uComp,
-      uPump,
-      uCooling,
-      uOther,
-      oAcmv,
-      oSocket,
-      oKit,
-      oServer,
-      oLighting,
-      nguoiChot,
+      evnBT: num(evnBT),
+      evnCD: num(evnCD),
+      evnTD: num(evnTD),
+      solarBT: num(solarBT),
+      solarCD: num(solarCD),
+      pLighting: num(pLighting),
+      pAcmv: num(pAcmv),
+      pEquipment: num(pEquipment),
+      uChiller: num(uChiller),
+      uMChiller: num(uMChiller),
+      uComp: num(uComp),
+      uPump: num(uPump),
+      uCooling: num(uCooling),
+      uOther: num(uOther),
+      oAcmv: num(oAcmv),
+      oSocket: num(oSocket),
+      oKit: num(oKit),
+      oServer: num(oServer),
+      oLighting: num(oLighting),
+      nguoiChot: isEditMode ? nguoiChot : currentUser.tenNhanVien || nguoiChot,
     };
 
     if (editingRecord && isAdmin) {
@@ -419,7 +422,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                   <label className="text-[11px] font-semibold text-slate-300">EVN Bình Thường</label>
                   <NumericInput
                     value={evnBT}
-                    onChange={(v) => setEvnBT(v)}
+                    onNullableChange={setEvnBT}
+                    placeholder="Nhập số..."
                     suffix="kWh"
                     className="text-right text-xs py-1"
                   />
@@ -429,7 +433,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                   <label className="text-[11px] font-semibold text-amber-300">EVN Cao Điểm</label>
                   <NumericInput
                     value={evnCD}
-                    onChange={(v) => setEvnCD(v)}
+                    onNullableChange={setEvnCD}
+                    placeholder="Nhập số..."
                     suffix="kWh"
                     className="text-right text-xs py-1"
                   />
@@ -439,7 +444,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                   <label className="text-[11px] font-semibold text-emerald-300">EVN Thấp Điểm</label>
                   <NumericInput
                     value={evnTD}
-                    onChange={(v) => setEvnTD(v)}
+                    onNullableChange={setEvnTD}
+                    placeholder="Nhập số..."
                     suffix="kWh"
                     className="text-right text-xs py-1"
                   />
@@ -466,7 +472,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                   <label className="text-[11px] font-semibold text-slate-300">Solar Bình Thường</label>
                   <NumericInput
                     value={solarBT}
-                    onChange={(v) => setSolarBT(v)}
+                    onNullableChange={setSolarBT}
+                    placeholder="Nhập số..."
                     suffix="kWh"
                     className="text-right text-xs py-1"
                   />
@@ -476,7 +483,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                   <label className="text-[11px] font-semibold text-amber-300">Solar Cao Điểm</label>
                   <NumericInput
                     value={solarCD}
-                    onChange={(v) => setSolarCD(v)}
+                    onNullableChange={setSolarCD}
+                    placeholder="Nhập số..."
                     suffix="kWh"
                     className="text-right text-xs py-1"
                   />
@@ -568,7 +576,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                     <label className="text-[10px] text-slate-400">U_Chiller</label>
                     <NumericInput
                       value={uChiller}
-                      onChange={setUChiller}
+                      onNullableChange={setUChiller}
+                      placeholder="Nhập số..."
                       className="text-right text-xs py-1"
                     />
                   </div>
@@ -576,7 +585,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                     <label className="text-[10px] text-slate-400">U_mChiller</label>
                     <NumericInput
                       value={uMChiller}
-                      onChange={setUMChiller}
+                      onNullableChange={setUMChiller}
+                      placeholder="Nhập số..."
                       className="text-right text-xs py-1"
                     />
                   </div>
@@ -584,7 +594,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                     <label className="text-[10px] text-slate-400">U_Comp (Khí nén)</label>
                     <NumericInput
                       value={uComp}
-                      onChange={setUComp}
+                      onNullableChange={setUComp}
+                      placeholder="Nhập số..."
                       className="text-right text-xs py-1"
                     />
                   </div>
@@ -592,7 +603,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                     <label className="text-[10px] text-slate-400">U_Pump (Bơm)</label>
                     <NumericInput
                       value={uPump}
-                      onChange={setUPump}
+                      onNullableChange={setUPump}
+                      placeholder="Nhập số..."
                       className="text-right text-xs py-1"
                     />
                   </div>
@@ -600,7 +612,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                     <label className="text-[10px] text-slate-400">U_Cooling (Tháp)</label>
                     <NumericInput
                       value={uCooling}
-                      onChange={setUCooling}
+                      onNullableChange={setUCooling}
+                      placeholder="Nhập số..."
                       className="text-right text-xs py-1"
                     />
                   </div>
@@ -608,7 +621,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                     <label className="text-[10px] text-slate-400">U_Other</label>
                     <NumericInput
                       value={uOther}
-                      onChange={setUOther}
+                      onNullableChange={setUOther}
+                      placeholder="Nhập số..."
                       className="text-right text-xs py-1"
                     />
                   </div>
@@ -638,7 +652,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                     <label className="text-[10px] text-slate-400">P_Lighting (Chiếu sáng xưởng)</label>
                     <NumericInput
                       value={pLighting}
-                      onChange={setPLighting}
+                      onNullableChange={setPLighting}
+                      placeholder="Nhập số..."
                       className="text-right text-xs py-1"
                     />
                   </div>
@@ -646,7 +661,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                     <label className="text-[10px] text-slate-400">P_ACMV (Điều hòa xưởng SX)</label>
                     <NumericInput
                       value={pAcmv}
-                      onChange={setPAcmv}
+                      onNullableChange={setPAcmv}
+                      placeholder="Nhập số..."
                       className="text-right text-xs py-1"
                     />
                   </div>
@@ -654,7 +670,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                     <label className="text-[10px] text-slate-400">P_Equipment (Máy móc SX)</label>
                     <NumericInput
                       value={pEquipment}
-                      onChange={setPEquipment}
+                      onNullableChange={setPEquipment}
+                      placeholder="Nhập số..."
                       className="text-right text-xs py-1"
                     />
                   </div>
@@ -684,7 +701,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                     <label className="text-[10px] text-slate-400">O_ACMV (ĐH VP)</label>
                     <NumericInput
                       value={oAcmv}
-                      onChange={setOAcmv}
+                      onNullableChange={setOAcmv}
+                      placeholder="Nhập số..."
                       className="text-right text-xs py-1"
                     />
                   </div>
@@ -692,7 +710,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                     <label className="text-[10px] text-slate-400">O_Socket (Ổ cắm)</label>
                     <NumericInput
                       value={oSocket}
-                      onChange={setOSocket}
+                      onNullableChange={setOSocket}
+                      placeholder="Nhập số..."
                       className="text-right text-xs py-1"
                     />
                   </div>
@@ -700,7 +719,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                     <label className="text-[10px] text-slate-400">O_Kit (Bếp/Pantry)</label>
                     <NumericInput
                       value={oKit}
-                      onChange={setOKit}
+                      onNullableChange={setOKit}
+                      placeholder="Nhập số..."
                       className="text-right text-xs py-1"
                     />
                   </div>
@@ -708,7 +728,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                     <label className="text-[10px] text-slate-400">O_Server (Phòng IT)</label>
                     <NumericInput
                       value={oServer}
-                      onChange={setOServer}
+                      onNullableChange={setOServer}
+                      placeholder="Nhập số..."
                       className="text-right text-xs py-1"
                     />
                   </div>
@@ -716,7 +737,8 @@ export const Power10DaysModal: React.FC<Power10DaysModalProps> = ({
                     <label className="text-[10px] text-slate-400">O_Lighting (Đèn VP)</label>
                     <NumericInput
                       value={oLighting}
-                      onChange={setOLighting}
+                      onNullableChange={setOLighting}
+                      placeholder="Nhập số..."
                       className="text-right text-xs py-1"
                     />
                   </div>
