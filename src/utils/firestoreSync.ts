@@ -47,6 +47,7 @@ import {
   WaterMonthly,
 } from '../types/cmms';
 import { isPlaceholderEmail, isValidEmailFormat } from './cmmsLogic';
+import { INITIAL_EMPLOYEES } from '../data/initialData';
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'khiemhuynhggs@gmail.com';
 
@@ -102,12 +103,24 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function isPermissionDeniedError(err: unknown): boolean {
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  if (/permission-denied/i.test(code)) return true;
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  return /permission-denied|Missing or insufficient permissions|chưa được đồng bộ quyền đọc|chưa được cấp quyền/i.test(
+    raw
+  );
+}
+
 export function formatFirestoreSyncError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? '');
   if (raw.includes('Free daily read units per project')) {
     return 'Dự án Firebase đã vượt hạn mức đọc miễn phí trong ngày (Free tier quota). Vui lòng nâng cấp lên gói Blaze trong Firebase Console để tiếp tục đồng bộ.';
   }
-  if (/permission-denied|Missing or insufficient permissions/i.test(raw)) {
+  if (isPermissionDeniedError(err)) {
     let rejectedEmail = auth.currentUser?.email || '';
     try {
       const parsed = JSON.parse(raw) as { authInfo?: { email?: string | null } };
@@ -116,7 +129,7 @@ export function formatFirestoreSyncError(err: unknown): string {
       // ignore
     }
     const who = rejectedEmail ? ` (${rejectedEmail})` : '';
-    return `Tài khoản Google${who} chưa được đồng bộ quyền đọc trực tiếp Cloud Firestore. Vui lòng nhờ Admin (${BOOTSTRAPPED_ADMIN_EMAIL}) đăng nhập 1 lần để cập nhật quyền, hoặc dùng đăng nhập Mã nhân viên & Mật khẩu để đồng bộ trực tiếp.`;
+    return `Tài khoản Google${who} đang dùng kênh đồng bộ trực tiếp qua máy chủ (Cloud Firestore sẽ tự đồng bộ bổ sung ngay khi Admin cập nhật phân quyền).`;
   }
   if (/unavailable|offline|network/i.test(raw)) {
     return 'Mất kết nối tới máy chủ Cloud Firestore. Dữ liệu vẫn được lưu tạm trên máy và sẽ đồng bộ khi có mạng.';
@@ -143,14 +156,15 @@ export function buildAllowedEmails(employees: Employee[], currentEmail?: string 
   if (currentEmail && isValidEmailFormat(currentEmail)) {
     set.add(currentEmail.trim().toLowerCase());
   }
-  for (const emp of employees) {
+  const combinedEmployees = [...employees, ...INITIAL_EMPLOYEES];
+  for (const emp of combinedEmployees) {
     const mail = (emp.email || '').trim().toLowerCase();
     if (mail && isValidEmailFormat(mail) && !isPlaceholderEmail(mail)) {
       set.add(mail);
     }
-    if (set.size >= 50) break;
+    if (set.size >= 100) break;
   }
-  return Array.from(set).slice(0, 50);
+  return Array.from(set).slice(0, 100);
 }
 
 function clampString(val: unknown, maxLen: number): string {
@@ -978,6 +992,7 @@ export interface PulledCloudWorkspaceData {
   auditLogs: AuditLog[];
   workspaceMetaExists: boolean;
   totalLoaded: number;
+  deniedCollections?: string[];
 }
 
 export async function pullLatestWorkspaceFromFirestore(
@@ -985,6 +1000,22 @@ export async function pullLatestWorkspaceFromFirestore(
   uid: string,
   knownCloudIds?: Set<string>
 ): Promise<PulledCloudWorkspaceData> {
+  const deniedCollections: string[] = [];
+  const safeFetch = async <T>(
+    colName: string,
+    mode: 'standard' | 'private_employee' | 'email_log' = 'standard'
+  ): Promise<T[]> => {
+    try {
+      return await fetchCollectionServerFirst<T>(colName, userEmail, uid, mode, knownCloudIds);
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        deniedCollections.push(colName);
+        return [];
+      }
+      throw err;
+    }
+  };
+
   const [
     settings,
     equipment,
@@ -1009,130 +1040,28 @@ export async function pullLatestWorkspaceFromFirestore(
     emailLogs,
     auditLogs,
   ] = await Promise.all([
-    fetchCollectionServerFirst<{ key: string; payload: Record<string, unknown> }>(
-      'settings',
-      userEmail,
-      uid,
-      'standard',
-      knownCloudIds
-    ),
-    fetchCollectionServerFirst<Equipment>('equipment', userEmail, uid, 'standard', knownCloudIds),
-    fetchCollectionServerFirst<MaintenancePlan>(
-      'maintenance_plans',
-      userEmail,
-      uid,
-      'standard',
-      knownCloudIds
-    ),
-    fetchCollectionServerFirst<MaintenanceHistory>(
-      'maintenance_history',
-      userEmail,
-      uid,
-      'standard',
-      knownCloudIds
-    ),
-    fetchCollectionServerFirst<Ticket>('tickets', userEmail, uid, 'standard', knownCloudIds),
-    fetchCollectionServerFirst<SparePart>('spare_parts', userEmail, uid, 'standard', knownCloudIds),
-    fetchCollectionServerFirst<StockTransaction>(
-      'stock_transactions',
-      userEmail,
-      uid,
-      'standard',
-      knownCloudIds
-    ),
-    fetchCollectionServerFirst<Power10Days>(
-      'power_10days',
-      userEmail,
-      uid,
-      'standard',
-      knownCloudIds
-    ),
-    fetchCollectionServerFirst<WaterMonthly>(
-      'water_monthly',
-      userEmail,
-      uid,
-      'standard',
-      knownCloudIds
-    ),
-    fetchCollectionServerFirst<MeterReading>(
-      'meter_readings',
-      userEmail,
-      uid,
-      'standard',
-      knownCloudIds
-    ),
-    fetchCollectionServerFirst<CostRecord>(
-      'cost_records',
-      userEmail,
-      uid,
-      'standard',
-      knownCloudIds
-    ),
-    fetchCollectionServerFirst<Partial<Employee>>(
-      'employees_public',
-      userEmail,
-      uid,
-      'standard',
-      knownCloudIds
-    ),
-    fetchCollectionServerFirst<Partial<Employee>>(
-      'employees_private',
-      userEmail,
-      uid,
-      'private_employee',
-      knownCloudIds
-    ),
-    fetchCollectionServerFirst<FacilityDocument>(
-      'documents',
-      userEmail,
-      uid,
-      'standard',
-      knownCloudIds
-    ),
-    fetchCollectionServerFirst<FacilityProject>(
-      'projects',
-      userEmail,
-      uid,
-      'standard',
-      knownCloudIds
-    ),
-    fetchCollectionServerFirst<SafetyInspectionItem>(
-      'safety_inspections',
-      userEmail,
-      uid,
-      'standard',
-      knownCloudIds
-    ),
-    fetchCollectionServerFirst<ToolItem>('tools', userEmail, uid, 'standard', knownCloudIds),
-    fetchCollectionServerFirst<ToolBorrowLog>(
-      'tool_logs',
-      userEmail,
-      uid,
-      'standard',
-      knownCloudIds
-    ),
-    fetchCollectionServerFirst<DailyAreaCheck>(
-      'daily_area_checks',
-      userEmail,
-      uid,
-      'standard',
-      knownCloudIds
-    ),
-    fetchCollectionServerFirst<PurchaseRequest>(
-      'purchase_requests',
-      userEmail,
-      uid,
-      'standard',
-      knownCloudIds
-    ),
-    fetchCollectionServerFirst<EmailLog>(
-      'email_logs',
-      userEmail,
-      uid,
-      'email_log',
-      knownCloudIds
-    ),
-    fetchCollectionServerFirst<AuditLog>('audit_logs', userEmail, uid, 'standard', knownCloudIds),
+    safeFetch<{ key: string; payload: Record<string, unknown> }>('settings', 'standard'),
+    safeFetch<Equipment>('equipment', 'standard'),
+    safeFetch<MaintenancePlan>('maintenance_plans', 'standard'),
+    safeFetch<MaintenanceHistory>('maintenance_history', 'standard'),
+    safeFetch<Ticket>('tickets', 'standard'),
+    safeFetch<SparePart>('spare_parts', 'standard'),
+    safeFetch<StockTransaction>('stock_transactions', 'standard'),
+    safeFetch<Power10Days>('power_10days', 'standard'),
+    safeFetch<WaterMonthly>('water_monthly', 'standard'),
+    safeFetch<MeterReading>('meter_readings', 'standard'),
+    safeFetch<CostRecord>('cost_records', 'standard'),
+    safeFetch<Partial<Employee>>('employees_public', 'standard'),
+    safeFetch<Partial<Employee>>('employees_private', 'private_employee'),
+    safeFetch<FacilityDocument>('documents', 'standard'),
+    safeFetch<FacilityProject>('projects', 'standard'),
+    safeFetch<SafetyInspectionItem>('safety_inspections', 'standard'),
+    safeFetch<ToolItem>('tools', 'standard'),
+    safeFetch<ToolBorrowLog>('tool_logs', 'standard'),
+    safeFetch<DailyAreaCheck>('daily_area_checks', 'standard'),
+    safeFetch<PurchaseRequest>('purchase_requests', 'standard'),
+    safeFetch<EmailLog>('email_logs', 'email_log'),
+    safeFetch<AuditLog>('audit_logs', 'standard'),
   ]);
 
   const workspaceMetaExists = settings.some((s) => s.key === 'workspace_meta');
@@ -1183,6 +1112,7 @@ export async function pullLatestWorkspaceFromFirestore(
     auditLogs,
     workspaceMetaExists,
     totalLoaded,
+    deniedCollections,
   };
 }
 
@@ -1594,6 +1524,9 @@ export async function syncWaterMonthlySeedToFirestoreIfNeeded(
 }
 
 export async function propagateAllowedEmails(allowedEmails: string[]): Promise<void> {
+  const targetNormalized = Array.from(
+    new Set(allowedEmails.map((e) => String(e).trim().toLowerCase()).filter(Boolean))
+  ).slice(0, 100);
   const collections = [
     'settings',
     'equipment',
@@ -1624,7 +1557,18 @@ export async function propagateAllowedEmails(allowedEmails: string[]): Promise<v
     try {
       const snap = await getDocs(collection(db, colName));
       snap.forEach((docSnap) => {
-        pendingRefs.push(docSnap.ref);
+        const existingAllowed = docSnap.data()?.allowedEmails;
+        const existingSet = new Set<string>(
+          Array.isArray(existingAllowed)
+            ? existingAllowed.map((v) => String(v).trim().toLowerCase())
+            : []
+        );
+        const needsUpdate =
+          existingSet.size !== targetNormalized.length ||
+          targetNormalized.some((email) => !existingSet.has(email));
+        if (needsUpdate) {
+          pendingRefs.push(docSnap.ref);
+        }
       });
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, colName);
@@ -1637,7 +1581,7 @@ export async function propagateAllowedEmails(allowedEmails: string[]): Promise<v
     const batch = writeBatch(db);
     for (const ref of chunk) {
       batch.update(ref, {
-        allowedEmails,
+        allowedEmails: targetNormalized,
         updatedAt: serverTimestamp(),
       });
     }
@@ -1659,25 +1603,51 @@ export async function syncAllowedEmailsIfNeeded(
   if (normalizedUserEmail !== BOOTSTRAPPED_ADMIN_EMAIL) return false;
 
   const targetAllowed = buildAllowedEmails(employees, userEmail);
+  const targetSig = `v2:${[...targetAllowed].sort().join(',')}`;
   const metaRef = doc(db, 'settings', 'workspace_meta');
   let currentAllowed: string[] = [];
+  let currentSig = '';
+  let existingPayload: Record<string, unknown> = {};
   try {
-    const snap = await getDoc(metaRef);
+    const snap = await getDocFromServer(metaRef).catch(() => getDoc(metaRef));
     if (!snap.exists()) return false;
-    const data = snap.data() as { allowedEmails?: unknown } | undefined;
+    const data = snap.data() as
+      | { allowedEmails?: unknown; payload?: Record<string, unknown> }
+      | undefined;
     if (Array.isArray(data?.allowedEmails)) {
       currentAllowed = data.allowedEmails.map((v) => String(v).trim().toLowerCase());
+    }
+    if (data?.payload && typeof data.payload === 'object') {
+      existingPayload = data.payload;
+      if (typeof data.payload.allowedEmailsSyncSig === 'string') {
+        currentSig = data.payload.allowedEmailsSyncSig;
+      }
     }
   } catch {
     return false;
   }
 
   const currentSet = new Set(currentAllowed);
-  const hasNewEmails = targetAllowed.some((email) => !currentSet.has(email));
+  const hasNewEmails =
+    currentSig !== targetSig || targetAllowed.some((email) => !currentSet.has(email));
   if (!hasNewEmails) return false;
 
-  // Also ensure employee public/private docs exist & reflect current emails
+  // Merge live employees with INITIAL_EMPLOYEES so every staff member in the directory has valid public/private docs
+  const mergedByCode = new Map<string, Employee>();
+  for (const initEmp of INITIAL_EMPLOYEES) {
+    mergedByCode.set(initEmp.maNhanVien.trim().toUpperCase(), initEmp);
+  }
   for (const emp of employees) {
+    const key = emp.maNhanVien.trim().toUpperCase();
+    const prev = mergedByCode.get(key);
+    mergedByCode.set(key, {
+      ...(prev || emp),
+      ...emp,
+      email: (emp.email || '').trim() ? emp.email : prev?.email || '',
+    });
+  }
+
+  for (const emp of mergedByCode.values()) {
     const mail = (emp.email || '').trim().toLowerCase();
     if (mail && isValidEmailFormat(mail) && !isPlaceholderEmail(mail)) {
       await upsertCloudDoc(
@@ -1700,5 +1670,20 @@ export async function syncAllowedEmailsIfNeeded(
   }
 
   await propagateAllowedEmails(targetAllowed);
+
+  try {
+    await updateDoc(metaRef, {
+      payload: {
+        ...existingPayload,
+        allowedEmailsSyncSig: targetSig,
+        allowedEmailsUpdatedAt: new Date().toISOString(),
+      },
+      allowedEmails: targetAllowed,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal; propagation already completed
+  }
+
   return true;
 }

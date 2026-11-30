@@ -125,6 +125,7 @@ import {
   checkEmailMembershipInFirestore,
   deleteCloudDoc,
   formatFirestoreSyncError,
+  isPermissionDeniedError,
   propagateAllowedEmails,
   pullEquipmentAndMaintenanceFromFirestore,
   pullLatestWorkspaceFromFirestore,
@@ -853,17 +854,38 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   });
 
   const [currentUser, setCurrentUserState] = useState<Employee>(() => {
-    const authCode =
-      typeof sessionStorage !== 'undefined'
-        ? sessionStorage.getItem('cmms_auth_user')?.trim().toUpperCase()
-        : '';
-    if (authCode) {
-      const empList = loadStorage<Employee[]>('employees', INITIAL_EMPLOYEES);
-      const matched = empList.find((e) => e.maNhanVien.trim().toUpperCase() === authCode);
-      if (matched) return matched;
+    try {
+      const tabUserRaw =
+        typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('cmms_session_user') : null;
+      if (tabUserRaw) {
+        const parsed = JSON.parse(tabUserRaw) as Partial<Employee>;
+        if (parsed && typeof parsed.maNhanVien === 'string' && parsed.maNhanVien.trim()) {
+          const empList = loadStorage<Employee[]>('employees', INITIAL_EMPLOYEES);
+          const matched =
+            empList.find(
+              (e) => e.maNhanVien.trim().toUpperCase() === parsed.maNhanVien!.trim().toUpperCase()
+            ) ||
+            INITIAL_EMPLOYEES.find(
+              (e) => e.maNhanVien.trim().toUpperCase() === parsed.maNhanVien!.trim().toUpperCase()
+            );
+          return matched ? { ...matched, ...parsed } : (parsed as Employee);
+        }
+      }
+      const authCode =
+        typeof sessionStorage !== 'undefined'
+          ? sessionStorage.getItem('cmms_auth_user')?.trim().toUpperCase()
+          : '';
+      if (authCode) {
+        const empList = loadStorage<Employee[]>('employees', INITIAL_EMPLOYEES);
+        const matched =
+          empList.find((e) => e.maNhanVien.trim().toUpperCase() === authCode) ||
+          INITIAL_EMPLOYEES.find((e) => e.maNhanVien.trim().toUpperCase() === authCode);
+        if (matched) return matched;
+      }
+    } catch {
+      // ignore sessionStorage parse errors
     }
-    const saved = loadStorage<Employee | null>('currentUser', null);
-    return saved && saved.maNhanVien ? saved : INITIAL_EMPLOYEES[0];
+    return INITIAL_EMPLOYEES[0];
   });
 
   // Cloud & Shared Server Sync State & Refs
@@ -894,6 +916,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const inFlightEmailSignaturesRef = useRef<Set<string>>(new Set());
   const autoInspectionCheckedDateRef = useRef<string>('');
   const pendingGoogleLoginAuditRef = useRef<boolean>(false);
+  const explicitGoogleConnectRef = useRef<boolean>(false);
   // Bearer session token kept strictly in JS memory (never persisted to localStorage/sessionStorage)
   const serverSessionTokenRef = useRef<string | null>(null);
   const serverRevisionRef = useRef<number>(0);
@@ -976,10 +999,17 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const applyCurrentUser = (nextUser: Employee, persistSession = false) => {
     currentUserRef.current = nextUser;
     setCurrentUserState(nextUser);
-    saveStorage('currentUser', nextUser);
-    if (persistSession) {
-      sessionStorage.setItem('cmms_authenticated', 'true');
-      sessionStorage.setItem('cmms_auth_user', nextUser.maNhanVien);
+    try {
+      const { password: _removed, ...safeTabUser } = nextUser;
+      if (persistSession) {
+        sessionStorage.setItem('cmms_authenticated', 'true');
+        sessionStorage.setItem('cmms_auth_user', nextUser.maNhanVien);
+        sessionStorage.setItem('cmms_session_user', JSON.stringify(safeTabUser));
+      } else if (sessionStorage.getItem('cmms_authenticated') === 'true') {
+        sessionStorage.setItem('cmms_session_user', JSON.stringify(safeTabUser));
+      }
+    } catch {
+      // ignore sessionStorage write errors
     }
   };
 
@@ -1112,13 +1142,14 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setCloudSyncStatus('synced');
       })
       .catch((err) => {
-        const msg = formatFirestoreSyncError(err);
-        if (!isBootAdmin && /permission-denied|chưa được cấp quyền/i.test(msg)) {
-          // For Admin-only Firestore collections (e.g. meter_readings, stock_transactions, audit_logs),
-          // queue via server bridge so Admin syncs it to Cloud seamlessly without alarming the user.
+        if (!isBootAdmin && isPermissionDeniedError(err)) {
+          // For collections not directly writable by non-admin Google accounts,
+          // queue via server bridge so live SSE syncs immediately and Admin flushes to Cloud seamlessly.
           queuePendingCloudOp(colName, rawId, 'upsert', sanitizedData, false);
+          setCloudSyncError(null);
           return;
         }
+        const msg = formatFirestoreSyncError(err);
         setCloudSyncError(msg);
         setCloudSyncStatus('error');
       });
@@ -1331,14 +1362,14 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         if (typeof data.cloudHydrated === 'boolean') {
           setServerCloudHydrated(data.cloudHydrated);
-          if (data.cloudHydrated === false && (cloudUserRef.current || auth.currentUser)) {
+          if (data.cloudHydrated === false && getMatchingFirebaseUser()) {
             void hydrateServerFromCloudIfNeeded();
           }
         }
         if (
           typeof data.pendingCloudCount === 'number' &&
           data.pendingCloudCount > 0 &&
-          (cloudUserRef.current || auth.currentUser)
+          getMatchingFirebaseUser()
         ) {
           void flushPendingCloudOpsToFirestore();
         }
@@ -1479,11 +1510,12 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setCloudSyncStatus('synced');
       })
       .catch((err) => {
-        const msg = formatFirestoreSyncError(err);
-        if (!isBootAdmin && /permission-denied|chưa được cấp quyền/i.test(msg)) {
+        if (!isBootAdmin && isPermissionDeniedError(err)) {
           queuePendingCloudOp(colName, rawId, 'delete', undefined, false);
+          setCloudSyncError(null);
           return;
         }
+        const msg = formatFirestoreSyncError(err);
         setCloudSyncError(msg);
         setCloudSyncStatus('error');
       });
@@ -1816,6 +1848,217 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const applyPendingOpsToState = (
+    ops: Array<{
+      opId: string;
+      colName: string;
+      docId: string;
+      action: 'upsert' | 'delete';
+      sanitizedData?: Record<string, unknown>;
+    }>
+  ) => {
+    if (!Array.isArray(ops) || ops.length === 0) return;
+    markApplyingRemoteSnapshot();
+
+    const upsertByKey = <T extends Record<string, unknown>>(
+      list: T[],
+      keyField: keyof T,
+      docId: string,
+      data: Record<string, unknown>,
+      caseInsensitive = false
+    ): T[] => {
+      const targetKey = caseInsensitive ? docId.trim().toUpperCase() : docId;
+      const idx = list.findIndex((item) => {
+        const val = String(item[keyField] ?? '');
+        return caseInsensitive ? val.trim().toUpperCase() === targetKey : val === targetKey;
+      });
+      if (idx >= 0) {
+        const next = [...list];
+        next[idx] = { ...next[idx], ...(data as Partial<T>) };
+        return next;
+      }
+      return [{ ...(data as T), [keyField]: (data[keyField as string] as string) || docId }, ...list];
+    };
+
+    const deleteByKey = <T extends Record<string, unknown>>(
+      list: T[],
+      keyField: keyof T,
+      docId: string,
+      caseInsensitive = false
+    ): T[] => {
+      const targetKey = caseInsensitive ? docId.trim().toUpperCase() : docId;
+      return list.filter((item) => {
+        const val = String(item[keyField] ?? '');
+        return caseInsensitive ? val.trim().toUpperCase() !== targetKey : val !== targetKey;
+      });
+    };
+
+    for (const op of ops) {
+      const data = op.sanitizedData || {};
+      const isDel = op.action === 'delete';
+      switch (op.colName) {
+        case 'equipment':
+          setEquipment((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'maThietBi', op.docId) as unknown as Equipment[]
+              : upsertByKey(prev as unknown as Record<string, unknown>[], 'maThietBi', op.docId, data) as unknown as Equipment[]
+          );
+          break;
+        case 'maintenance_plans':
+          setMaintenancePlans((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId) as unknown as MaintenancePlan[]
+              : upsertByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId, data) as unknown as MaintenancePlan[]
+          );
+          break;
+        case 'maintenance_history':
+          setMaintenanceHistory((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId) as unknown as MaintenanceHistory[]
+              : upsertByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId, data) as unknown as MaintenanceHistory[]
+          );
+          break;
+        case 'tickets':
+          setTickets((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'maTicket', op.docId) as unknown as Ticket[]
+              : upsertByKey(prev as unknown as Record<string, unknown>[], 'maTicket', op.docId, data) as unknown as Ticket[]
+          );
+          break;
+        case 'spare_parts':
+          setSpareParts((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'maVatTu', op.docId) as unknown as SparePart[]
+              : upsertByKey(prev as unknown as Record<string, unknown>[], 'maVatTu', op.docId, data) as unknown as SparePart[]
+          );
+          break;
+        case 'stock_transactions':
+          setStockTransactions((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'transId', op.docId) as unknown as StockTransaction[]
+              : upsertByKey(prev as unknown as Record<string, unknown>[], 'transId', op.docId, data) as unknown as StockTransaction[]
+          );
+          break;
+        case 'power_10days':
+          setPower10Days((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId) as unknown as Power10Days[]
+              : upsertByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId, data) as unknown as Power10Days[]
+          );
+          break;
+        case 'water_monthly':
+          setWaterMonthly((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'month', op.docId) as unknown as WaterMonthly[]
+              : upsertByKey(prev as unknown as Record<string, unknown>[], 'month', op.docId, data) as unknown as WaterMonthly[]
+          );
+          break;
+        case 'meter_readings':
+          setMeterReadings((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId) as unknown as MeterReading[]
+              : upsertByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId, data) as unknown as MeterReading[]
+          );
+          break;
+        case 'cost_records':
+          setCostRecords((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId) as unknown as CostRecord[]
+              : upsertByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId, data) as unknown as CostRecord[]
+          );
+          break;
+        case 'employees_public':
+        case 'employees_private':
+          setEmployees((prev) => {
+            const next = isDel
+              ? (deleteByKey(prev as unknown as Record<string, unknown>[], 'maNhanVien', op.docId, true) as unknown as Employee[])
+              : (upsertByKey(prev as unknown as Record<string, unknown>[], 'maNhanVien', op.docId, data, true) as unknown as Employee[]);
+            employeesRef.current = next;
+            const activeCode = currentUserRef.current?.maNhanVien?.trim().toUpperCase();
+            if (activeCode && activeCode === op.docId.trim().toUpperCase()) {
+              const refreshed = next.find((e) => e.maNhanVien.trim().toUpperCase() === activeCode);
+              if (refreshed) applyCurrentUser(refreshed, false);
+            }
+            return next;
+          });
+          break;
+        case 'documents':
+          setDocuments((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId) as unknown as FacilityDocument[]
+              : upsertByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId, data) as unknown as FacilityDocument[]
+          );
+          break;
+        case 'projects':
+          setProjects((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId) as unknown as FacilityProject[]
+              : upsertByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId, data) as unknown as FacilityProject[]
+          );
+          break;
+        case 'safety_inspections':
+          setSafetyInspections((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId) as unknown as SafetyInspectionItem[]
+              : upsertByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId, data) as unknown as SafetyInspectionItem[]
+          );
+          break;
+        case 'tools':
+          setTools((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId) as unknown as ToolItem[]
+              : upsertByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId, data) as unknown as ToolItem[]
+          );
+          break;
+        case 'tool_logs':
+          setToolLogs((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId) as unknown as ToolBorrowLog[]
+              : upsertByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId, data) as unknown as ToolBorrowLog[]
+          );
+          break;
+        case 'daily_area_checks':
+          setDailyAreaChecks((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId) as unknown as DailyAreaCheck[]
+              : upsertByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId, data) as unknown as DailyAreaCheck[]
+          );
+          break;
+        case 'purchase_requests':
+          setPurchaseRequests((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId) as unknown as PurchaseRequest[]
+              : upsertByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId, data) as unknown as PurchaseRequest[]
+          );
+          break;
+        case 'email_logs':
+          setEmailLogs((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId) as unknown as EmailLog[]
+              : deduplicateById(
+                  upsertByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId, data) as unknown as EmailLog[],
+                  'EML'
+                )
+          );
+          break;
+        case 'audit_logs':
+          setAuditLogs((prev) =>
+            isDel
+              ? deleteByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId) as unknown as AuditLog[]
+              : deduplicateById(
+                  (upsertByKey(prev as unknown as Record<string, unknown>[], 'id', op.docId, data) as unknown as AuditLog[]).sort(
+                    (a, b) => (b.thoiGian || '').localeCompare(a.thoiGian || '')
+                  ),
+                  'LOG'
+                )
+          );
+          break;
+        default:
+          break;
+      }
+    }
+  };
+
   const applyPulledCloudDataToState = (pulled: PulledCloudWorkspaceData): WorkspaceSnapshotData => {
     markApplyingRemoteSnapshot();
 
@@ -1988,11 +2231,36 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return mergedSnapshot;
   };
 
+  const getMatchingFirebaseUser = (): User | null => {
+    const fbUser = auth.currentUser;
+    if (!fbUser || !fbUser.email || !cloudUserRef.current) return null;
+    const fbEmail = fbUser.email.trim().toLowerCase();
+    const cloudEmail = cloudUserRef.current.email.trim().toLowerCase();
+    if (fbEmail !== cloudEmail) return null;
+    const activeEmail = (currentUserRef.current?.email || '').trim().toLowerCase();
+    if (isAuthenticatedRef.current && activeEmail && fbEmail !== activeEmail) {
+      return null;
+    }
+    return fbUser;
+  };
+
   const establishCloudServerSession = async (
     fbUser: User,
     forceRefreshToken = false
   ): Promise<boolean> => {
     try {
+      // Never allow a background Google account to overwrite a different logged-in employee's server session
+      const fbEmail = (fbUser.email || '').trim().toLowerCase();
+      const activeEmail = (currentUserRef.current?.email || '').trim().toLowerCase();
+      if (
+        isAuthenticatedRef.current &&
+        !explicitGoogleConnectRef.current &&
+        activeEmail &&
+        fbEmail &&
+        fbEmail !== activeEmail
+      ) {
+        return false;
+      }
       const idToken = await fbUser.getIdToken(forceRefreshToken);
       const resp = await fetch('/api/auth/cloud-session', {
         method: 'POST',
@@ -2007,6 +2275,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const data = (await resp.json()) as {
         ok?: boolean;
         token?: string;
+        employee?: Partial<Employee>;
         workspaceRevision?: number;
         cloudHydrated?: boolean;
         pendingCloudCount?: number;
@@ -2045,10 +2314,33 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ok?: boolean;
         authenticated?: boolean;
         token?: string;
+        employee?: {
+          maNhanVien?: string;
+          tenNhanVien?: string;
+          chucVu?: string;
+          email?: string;
+        };
         cloudHydrated?: boolean;
         pendingCloudCount?: number;
       };
       if (data.ok && data.authenticated && data.token) {
+        // Guard against cross-tab cookie contamination: if this tab is authenticated as a specific
+        // employee, never adopt another user's shared browser cookie session!
+        const tabAuthCode =
+          typeof sessionStorage !== 'undefined'
+            ? sessionStorage.getItem('cmms_auth_user')?.trim().toUpperCase() || ''
+            : '';
+        const cookieEmpCode = (data.employee?.maNhanVien || '').trim().toUpperCase();
+        if (
+          sessionStorage.getItem('cmms_authenticated') === 'true' &&
+          tabAuthCode &&
+          cookieEmpCode &&
+          tabAuthCode !== cookieEmpCode
+        ) {
+          serverSessionTokenRef.current = null;
+          setHasServerSyncSession(false);
+          return false;
+        }
         serverSessionTokenRef.current = data.token;
         setHasServerSyncSession(true);
         if (typeof data.cloudHydrated === 'boolean') {
@@ -2070,8 +2362,9 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!user || flushingCloudOpsRef.current) return 0;
     if (!serverSessionTokenRef.current) {
       const restored = await restoreServerSessionFromCookie();
-      if (!restored && auth.currentUser) {
-        await establishCloudServerSession(auth.currentUser);
+      const matchingFb = getMatchingFirebaseUser();
+      if (!restored && matchingFb) {
+        await establishCloudServerSession(matchingFb);
       }
     }
     if (!serverSessionTokenRef.current) return 0;
@@ -2202,8 +2495,9 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   ): Promise<{ success: boolean; updated: boolean; message: string }> => {
     if (!serverSessionTokenRef.current) {
       const restored = await restoreServerSessionFromCookie();
-      if (!restored && auth.currentUser) {
-        await establishCloudServerSession(auth.currentUser);
+      const matchingFb = getMatchingFirebaseUser();
+      if (!restored && matchingFb) {
+        await establishCloudServerSession(matchingFb);
       }
     }
     const token = serverSessionTokenRef.current;
@@ -2235,8 +2529,9 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (resp.status === 401) {
         serverSessionTokenRef.current = null;
         setHasServerSyncSession(false);
-        if (auth.currentUser) {
-          const refreshed = await establishCloudServerSession(auth.currentUser);
+        const matchingFb = getMatchingFirebaseUser();
+        if (matchingFb) {
+          const refreshed = await establishCloudServerSession(matchingFb);
           if (refreshed) {
             return pullLatestFromServerInternal(forceFull);
           }
@@ -2267,6 +2562,13 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         cloudHydrated?: boolean;
         pendingCloudCount?: number;
         snapshot?: Partial<WorkspaceSnapshotData>;
+        pendingOps?: Array<{
+          opId: string;
+          colName: string;
+          docId: string;
+          action: 'upsert' | 'delete';
+          sanitizedData?: Record<string, unknown>;
+        }>;
       };
 
       const prevRev = serverRevisionRef.current;
@@ -2353,6 +2655,15 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
 
+      if (data.updated && Array.isArray(data.pendingOps) && data.pendingOps.length > 0) {
+        applyPendingOpsToState(data.pendingOps);
+        return {
+          success: true,
+          updated: true,
+          message: `Đã cập nhật trực tiếp ${data.pendingOps.length} thay đổi mới nhất (phiên bản #${data.revision || 1}).`,
+        };
+      }
+
       return {
         success: true,
         updated: false,
@@ -2379,8 +2690,9 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   ): Promise<boolean> => {
     if (!serverSessionTokenRef.current) {
       const restored = await restoreServerSessionFromCookie();
-      if (!restored && auth.currentUser) {
-        await establishCloudServerSession(auth.currentUser);
+      const matchingFb = getMatchingFirebaseUser();
+      if (!restored && matchingFb) {
+        await establishCloudServerSession(matchingFb);
       }
     }
     const token = serverSessionTokenRef.current;
@@ -2423,8 +2735,9 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (resp.status === 401) {
         serverSessionTokenRef.current = null;
         setHasServerSyncSession(false);
-        if (auth.currentUser) {
-          const refreshed = await establishCloudServerSession(auth.currentUser);
+        const matchingFb = getMatchingFirebaseUser();
+        if (matchingFb) {
+          const refreshed = await establishCloudServerSession(matchingFb);
           if (refreshed) {
             return pushSnapshotToServer(source, overrideSnapshot);
           }
@@ -2468,18 +2781,12 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const hydrateServerFromCloudIfNeeded = async (): Promise<void> => {
-    const fbUser = auth.currentUser;
+    const fbUser = getMatchingFirebaseUser();
     const cloudInfo =
-      cloudUserRef.current ||
-      (fbUser && fbUser.email
-        ? {
-            uid: fbUser.uid,
-            email: fbUser.email,
-            displayName: fbUser.displayName || fbUser.email,
-            photoURL: fbUser.photoURL || undefined,
-          }
-        : null);
-    if (!cloudInfo || hydratingServerFromCloudRef.current) return;
+      cloudUserRef.current && fbUser
+        ? cloudUserRef.current
+        : null;
+    if (!cloudInfo || !fbUser || hydratingServerFromCloudRef.current) return;
     hydratingServerFromCloudRef.current = true;
     try {
       if (!serverSessionTokenRef.current && fbUser) {
@@ -2539,6 +2846,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const list = employeesRef.current;
     const matched =
       list.find((e) => (e.email || '').trim().toLowerCase() === emailLower) ||
+      INITIAL_EMPLOYEES.find((e) => (e.email || '').trim().toLowerCase() === emailLower) ||
       (emailLower === BOOTSTRAPPED_ADMIN_EMAIL
         ? list.find((e) => e.maNhanVien === 'ID1460' || e.chucVu === 'Admin') || INITIAL_EMPLOYEES[0]
         : undefined);
@@ -2549,6 +2857,17 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const prevCode = currentUserRef.current?.maNhanVien;
     const wasAuthed = sessionStorage.getItem('cmms_authenticated') === 'true';
+    if (wasAuthed && prevCode && prevCode.trim().toUpperCase() !== matched.maNhanVien.trim().toUpperCase()) {
+      leavePresenceSession(false);
+      localPresenceRef.current.delete(prevCode.trim().toUpperCase());
+      const freshSid = `ses_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
+      presenceSessionIdRef.current = freshSid;
+      try {
+        sessionStorage.setItem('cmms_presence_session_id', freshSid);
+      } catch {
+        // ignore
+      }
+    }
     applyCurrentUser(matched, true);
     setIsAuthenticated(true);
     if (recordLoginAudit && (!wasAuthed || prevCode !== matched.maNhanVien)) {
@@ -2593,9 +2912,29 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const emailLower = fbUser.email.trim().toLowerCase();
       const isBootAdmin = emailLower === BOOTSTRAPPED_ADMIN_EMAIL;
+      const wasAuthed = sessionStorage.getItem('cmms_authenticated') === 'true';
+      const isExplicitConnect = explicitGoogleConnectRef.current;
+
+      // CRITICAL BUGFIX: If this tab is already logged in as a specific employee (e.g. via ID/Password)
+      // and the user did NOT click "Connect Google", never allow a stale cached Firebase Google session
+      // from another account (including Admin) to hijack currentUser or overwrite the server sync session!
+      if (wasAuthed && !isExplicitConnect) {
+        const activeTabEmail = (currentUserRef.current?.email || '').trim().toLowerCase();
+        if (!activeTabEmail || activeTabEmail !== emailLower) {
+          cloudUserRef.current = null;
+          pendingCloudFbUserRef.current = null;
+          workspaceReadyRef.current = false;
+          setCloudUser(null);
+          setCloudSyncStatus('offline');
+          setCloudSyncError(null);
+          return;
+        }
+      }
+
       let isAuthorizedInList =
         isBootAdmin ||
-        employeesRef.current.some((e) => (e.email || '').trim().toLowerCase() === emailLower);
+        employeesRef.current.some((e) => (e.email || '').trim().toLowerCase() === emailLower) ||
+        INITIAL_EMPLOYEES.some((e) => (e.email || '').trim().toLowerCase() === emailLower);
 
       // Verify against live Cloud Firestore if not in local cache (e.g. fresh computer / newly added employee)
       if (!isAuthorizedInList) {
@@ -2605,6 +2944,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (!isAuthorizedInList) {
+        explicitGoogleConnectRef.current = false;
         cloudUserRef.current = null;
         pendingCloudFbUserRef.current = null;
         workspaceReadyRef.current = false;
@@ -2634,17 +2974,17 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setCloudSyncStatus('syncing');
       setCloudSyncError(null);
 
-      const wasAuthed = sessionStorage.getItem('cmms_authenticated') === 'true';
       const shouldAuditGoogleLogin = pendingGoogleLoginAuditRef.current || !wasAuthed;
       pendingGoogleLoginAuditRef.current = false;
-      if (!wasAuthed || isBootAdmin) {
+      explicitGoogleConnectRef.current = false;
+      if (!wasAuthed || isExplicitConnect) {
         const matchedNow = matchOrApplyCloudUser(fbUser, shouldAuditGoogleLogin);
         if (matchedNow) {
           pendingCloudFbUserRef.current = null;
         }
       }
 
-      // Establish authenticated server sync session and flush any queued internal-user edits to Cloud FIRST
+      // Establish authenticated server sync session FIRST so ALL employees immediately connect to live SSE real-time sync
       const hasServerSession = await establishCloudServerSession(fbUser);
       if (cancelled) return;
 
@@ -2681,10 +3021,37 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           knownCloudIdsRef.current
         );
         if (cancelled) return;
+
+        // If a non-admin employee's Gmail has not yet been propagated to Cloud Firestore docs
+        // (0 docs readable directly), seamlessly fall back to the live real-time Server SSE channel
+        // with ZERO error banners!
+        if (!isBootAdmin && !pulled.workspaceMetaExists && pulled.totalLoaded === 0) {
+          if (hasServerSession || serverSessionTokenRef.current) {
+            await pullLatestFromServerInternal(true);
+            if (cancelled) return;
+          }
+          cloudUserRef.current = null;
+          pendingCloudFbUserRef.current = null;
+          setCloudUser(null);
+          setCloudSyncStatus('offline');
+          setCloudSyncError(null);
+          return;
+        }
+
         const freshSnapshot = applyPulledCloudDataToState(pulled);
         setLastSyncedAt(new Date().toLocaleTimeString('vi-VN'));
         setCloudSyncStatus('synced');
         setCloudSyncError(null);
+
+        // If a non-admin had partial collection denials on Firestore, also pull live server state to fill any gaps
+        if (
+          !isBootAdmin &&
+          Array.isArray(pulled.deniedCollections) &&
+          pulled.deniedCollections.length > 0 &&
+          (hasServerSession || serverSessionTokenRef.current)
+        ) {
+          void pullLatestFromServerInternal(true);
+        }
 
         if (pendingCloudFbUserRef.current && (!wasAuthed || !isAuthenticatedRef.current)) {
           const matchedAfterPull = matchOrApplyCloudUser(
@@ -2734,22 +3101,21 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       } catch (err) {
         if (cancelled) return;
-        const msg = formatFirestoreSyncError(err);
-        if (!isBootAdmin && /permission-denied|chưa được cấp quyền/i.test(msg)) {
+        if (!isBootAdmin && isPermissionDeniedError(err)) {
           // Non-admin user whose Gmail isn't yet propagated to all Firestore docs:
-          // fall back cleanly to live server sync without showing an alarming error banner.
+          // fall back cleanly to live server SSE sync without showing any error banner.
           if (hasServerSession || serverSessionTokenRef.current) {
             await pullLatestFromServerInternal(true);
             if (cancelled) return;
-            cloudUserRef.current = null;
-            pendingCloudFbUserRef.current = null;
-            setCloudUser(null);
-            setCloudSyncStatus('offline');
-            setCloudSyncError(null);
-            void signOutGmail();
-            return;
           }
+          cloudUserRef.current = null;
+          pendingCloudFbUserRef.current = null;
+          setCloudUser(null);
+          setCloudSyncStatus('offline');
+          setCloudSyncError(null);
+          return;
         }
+        const msg = formatFirestoreSyncError(err);
         setCloudSyncError(msg);
         setCloudSyncStatus('error');
       }
@@ -2757,21 +3123,19 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (cancelled) return;
 
       const onSnapError = (err: Error) => {
-        const msg = formatFirestoreSyncError(err);
-        if (
-          !isBootAdmin &&
-          !canAccessBackup(currentUserRef.current) &&
-          /chưa được cấp quyền|permission-denied/i.test(msg)
-        ) {
+        if (!isBootAdmin && isPermissionDeniedError(err)) {
           cleanupListeners();
           cloudUserRef.current = null;
           pendingCloudFbUserRef.current = null;
           setCloudUser(null);
           setCloudSyncStatus('offline');
           setCloudSyncError(null);
-          void signOutGmail();
+          if (serverSessionTokenRef.current) {
+            void pullLatestFromServerInternal(true);
+          }
           return;
         }
+        const msg = formatFirestoreSyncError(err);
         setCloudSyncError(msg);
         setCloudSyncStatus('error');
       };
@@ -3200,12 +3564,14 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setCloudSyncStatus('connecting');
     setCloudSyncError(null);
     pendingGoogleLoginAuditRef.current = true;
+    explicitGoogleConnectRef.current = true;
     try {
       const { user } = await signInWithGoogleAccount();
       const emailLower = (user.email || '').trim().toLowerCase();
       let isAuthorized =
         emailLower === BOOTSTRAPPED_ADMIN_EMAIL ||
-        employeesRef.current.some((e) => (e.email || '').trim().toLowerCase() === emailLower);
+        employeesRef.current.some((e) => (e.email || '').trim().toLowerCase() === emailLower) ||
+        INITIAL_EMPLOYEES.some((e) => (e.email || '').trim().toLowerCase() === emailLower);
 
       if (!isAuthorized) {
         const cloudCheck = await checkEmailMembershipInFirestore(emailLower);
@@ -3214,6 +3580,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (!isAuthorized) {
         pendingGoogleLoginAuditRef.current = false;
+        explicitGoogleConnectRef.current = false;
         await signOutGmail();
         const msg = `Tài khoản Google (${user.email || ''}) chưa có trong danh sách nhân viên được cấp quyền Cloud. Vui lòng nhờ Admin cập nhật Gmail trong mục Nhân sự hoặc đăng nhập bằng Mã nhân viên & Mật khẩu.`;
         setCloudSyncStatus('error');
@@ -3222,10 +3589,11 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       return {
         success: true,
-        message: `Đã kết nối đồng bộ Cloud (${user.email}) và đang tải dữ liệu mới nhất!`,
+        message: `Đã kết nối đồng bộ trực tiếp (${user.email}) và đang tải dữ liệu mới nhất!`,
       };
     } catch (err) {
       pendingGoogleLoginAuditRef.current = false;
+      explicitGoogleConnectRef.current = false;
       const msg = formatFirestoreSyncError(err);
       setCloudSyncError(msg);
       setCloudSyncStatus(cloudUserRef.current ? 'error' : 'offline');
@@ -3264,8 +3632,9 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setLastSyncedAt(new Date().toLocaleTimeString('vi-VN'));
 
       // Also mirror freshly pulled Cloud data to Express server so all internal users receive it
-      if (auth.currentUser && !serverSessionTokenRef.current) {
-        await establishCloudServerSession(auth.currentUser);
+      const matchingFb = getMatchingFirebaseUser();
+      if (matchingFb && !serverSessionTokenRef.current) {
+        await establishCloudServerSession(matchingFb);
       }
       if (serverSessionTokenRef.current && (pulled.workspaceMetaExists || pulled.totalLoaded > 0)) {
         await pushSnapshotToServer('cloud', freshSnapshot);
@@ -3495,8 +3864,9 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setCloudSyncStatus('synced');
       setLastSyncedAt(new Date().toLocaleTimeString('vi-VN'));
 
-      if (auth.currentUser && !serverSessionTokenRef.current) {
-        await establishCloudServerSession(auth.currentUser);
+      const matchingFb = getMatchingFirebaseUser();
+      if (matchingFb && !serverSessionTokenRef.current) {
+        await establishCloudServerSession(matchingFb);
       }
       if (serverSessionTokenRef.current) {
         await pushSnapshotToServer('cloud', latestSnapshotRef.current);
@@ -3539,8 +3909,9 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      if (auth.currentUser) {
-        const established = await establishCloudServerSession(auth.currentUser);
+      const matchingFb = getMatchingFirebaseUser();
+      if (matchingFb) {
+        const established = await establishCloudServerSession(matchingFb);
         if (!cancelled && established) {
           await pullLatestFromServerInternal(true);
         }
@@ -3580,7 +3951,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         if (typeof msg.cloudHydrated === 'boolean') {
           setServerCloudHydrated(msg.cloudHydrated);
-          if (msg.cloudHydrated === false && (cloudUserRef.current || auth.currentUser)) {
+          if (msg.cloudHydrated === false && getMatchingFirebaseUser()) {
             void hydrateServerFromCloudIfNeeded();
           }
         }
@@ -3590,7 +3961,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (
           typeof msg.pendingCloudCount === 'number' &&
           msg.pendingCloudCount > 0 &&
-          (cloudUserRef.current || auth.currentUser)
+          getMatchingFirebaseUser()
         ) {
           void flushPendingCloudOpsToFirestore();
         }
@@ -3604,8 +3975,9 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (reconnectTimer === null) {
         reconnectTimer = window.setTimeout(async () => {
           reconnectTimer = null;
-          if (auth.currentUser) {
-            const ok = await establishCloudServerSession(auth.currentUser, false);
+          const matchingFb = getMatchingFirebaseUser();
+          if (matchingFb) {
+            const ok = await establishCloudServerSession(matchingFb, false);
             if (ok) {
               setSseReconnectNonce((n) => n + 1);
             }
@@ -3634,8 +4006,9 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const pollNow = async () => {
       if (!serverSessionTokenRef.current) {
-        if (auth.currentUser) {
-          const established = await establishCloudServerSession(auth.currentUser, false);
+        const matchingFb = getMatchingFirebaseUser();
+        if (matchingFb) {
+          const established = await establishCloudServerSession(matchingFb, false);
           if (established) {
             await pullLatestFromServerInternal(false);
             await flushPendingCloudOpsToFirestore();
@@ -3646,7 +4019,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!restored) return;
       }
       await pullLatestFromServerInternal(false);
-      if (cloudUserRef.current || auth.currentUser) {
+      if (getMatchingFirebaseUser()) {
         await flushPendingCloudOpsToFirestore();
       }
     };
@@ -3785,7 +4158,6 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => saveStorage('employees', employees), [employees]);
   useEffect(() => saveStorage('meterReadings', meterReadings), [meterReadings]);
   useEffect(() => saveStorage('auditLogs', auditLogs), [auditLogs]);
-  useEffect(() => saveStorage('currentUser', currentUser), [currentUser]);
   useEffect(() => saveStorage('emailConfig', emailConfig), [emailConfig]);
   useEffect(() => saveStorage('emailLogs', emailLogs), [emailLogs]);
   useEffect(() => saveStorage('tariffConfig', tariffConfig), [tariffConfig]);
@@ -3895,7 +4267,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const deleteEquipment = (maThietBi: string) => {
-    if (!canDeleteRecords(currentUser)) return;
+    if (!canDeleteRecords(currentUserRef.current)) return;
     const item = equipment.find((e) => e.maThietBi === maThietBi);
     const plansToDelete = maintenancePlans.filter((p) => p.maThietBi === maThietBi);
     setEquipment((prev) => prev.filter((e) => e.maThietBi !== maThietBi));
@@ -3907,21 +4279,21 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Maintenance Actions
   const addMaintenancePlan = (plan: MaintenancePlan) => {
-    if (!canManageMaintenancePlans(currentUser)) return;
+    if (!canManageMaintenancePlans(currentUserRef.current)) return;
     setMaintenancePlans((prev) => [plan, ...prev]);
     syncDoc('maintenance_plans', plan.id, sanitizeMaintenancePlan(plan));
     addAuditLog('Thêm', 'Kế hoạch bảo trì', plan.maThietBi, `Thêm kế hoạch bảo trì: ${plan.tenThietBi}`);
   };
 
   const updateMaintenancePlan = (plan: MaintenancePlan) => {
-    if (!canManageMaintenancePlans(currentUser)) return;
+    if (!canManageMaintenancePlans(currentUserRef.current)) return;
     setMaintenancePlans((prev) => prev.map((p) => (p.id === plan.id ? plan : p)));
     syncDoc('maintenance_plans', plan.id, sanitizeMaintenancePlan(plan));
     addAuditLog('Sửa', 'Kế hoạch bảo trì', plan.maThietBi, `Cập nhật kế hoạch bảo trì: ${plan.tenThietBi}`);
   };
 
   const rescheduleMaintenancePlan = (planId: string, newDate: string) => {
-    if (!canManageMaintenancePlans(currentUser)) return;
+    if (!canManageMaintenancePlans(currentUserRef.current)) return;
     const target = maintenancePlans.find((p) => p.id === planId);
     if (!target || !newDate || target.ngayBaoTriTiepTheo === newDate) return;
 
@@ -3962,7 +4334,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   ) => {
     const newId = nextUniqueId('HIST');
     const workType = recordData.loaiCongViec || 'Bảo trì theo kế hoạch';
-    const reporterUser = (recordData.nguoiLapBaoCao || '').trim() || currentUser.tenNhanVien;
+    const reporterUser = (recordData.nguoiLapBaoCao || '').trim() || currentUserRef.current.tenNhanVien;
     const newRecord: MaintenanceHistory = {
       ...recordData,
       loaiCongViec: workType,
@@ -4101,7 +4473,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const deleteMaintenanceHistory = (id: string) => {
-    if (!canDeleteRecords(currentUser)) return;
+    if (!canDeleteRecords(currentUserRef.current)) return;
     const target = maintenanceHistory.find((h) => h.id === id);
     if (!target) return;
 
@@ -4133,17 +4505,18 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     ticketData: Omit<Ticket, 'maTicket' | 'ngayTao'>,
     options?: { userConfirmedEmail?: boolean }
   ) => {
+    const actor = currentUserRef.current;
     const now = new Date();
     const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const isCompleted = ticketData.trangThai === 'Hoàn thành';
     const newTicket: Ticket = {
       ...ticketData,
-      nguoiPhuTrach: (ticketData.nguoiPhuTrach || '').trim() || currentUser.tenNhanVien,
-      nguoiGiaoViec: (ticketData.nguoiGiaoViec || '').trim() || currentUser.tenNhanVien,
-      nguoiLap: (ticketData.nguoiLap || '').trim() || currentUser.tenNhanVien,
+      nguoiPhuTrach: (ticketData.nguoiPhuTrach || '').trim() || actor.tenNhanVien,
+      nguoiGiaoViec: (ticketData.nguoiGiaoViec || '').trim() || actor.tenNhanVien,
+      nguoiLap: (ticketData.nguoiLap || '').trim() || actor.tenNhanVien,
       ngayHoanThanh: isCompleted ? ticketData.ngayHoanThanh || today : ticketData.ngayHoanThanh,
       nguoiHoanThanh: isCompleted
-        ? (ticketData.nguoiHoanThanh || '').trim() || currentUser.tenNhanVien
+        ? (ticketData.nguoiHoanThanh || '').trim() || actor.tenNhanVien
         : ticketData.nguoiHoanThanh,
       thoiGianHoanThanh: isCompleted
         ? ticketData.thoiGianHoanThanh || formatNowDateTime()
@@ -4187,7 +4560,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         module: 'TICKET',
         targetId: newTicket.maTicket,
         targetName: newTicket.tieuDe,
-        reporterName: newTicket.nguoiHoanThanh || currentUser.tenNhanVien,
+        reporterName: newTicket.nguoiHoanThanh || actor.tenNhanVien,
         assignerName: newTicket.nguoiGiaoViec || newTicket.nguoiLap,
         result: newTicket.ketQua || 'Đã xử lý xong',
         details: newTicket.moTaChiTiet,
@@ -4197,6 +4570,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updateTicket = (ticket: Ticket, options?: { userConfirmedEmail?: boolean }) => {
+    const actor = currentUserRef.current;
     const prevTicket = tickets.find((t) => t.maTicket === ticket.maTicket);
     const now = new Date();
     const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -4209,10 +4583,10 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ...ticket,
             ngayHoanThanh: ticket.ngayHoanThanh || today,
             nguoiHoanThanh: transitioningToDone
-              ? currentUser.tenNhanVien
+              ? actor.tenNhanVien
               : (ticket.nguoiHoanThanh || '').trim() ||
                 prevTicket?.nguoiHoanThanh ||
-                currentUser.tenNhanVien,
+                actor.tenNhanVien,
             thoiGianHoanThanh: transitioningToDone
               ? formatNowDateTime()
               : ticket.thoiGianHoanThanh || prevTicket?.thoiGianHoanThanh || formatNowDateTime(),
@@ -4249,7 +4623,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       void sendEmailNotification({
         type: 'GIAO_VIEC',
         subject: `[FACILITY SYSTEM MANAGEMENT - Giao Việc Ticket] ${finalizedTicket.maTicket}: ${finalizedTicket.tieuDe}`,
-        body: `Kính gửi ${finalizedTicket.nguoiPhuTrach},\n\nBạn vừa được phân công phụ trách xử lý Ticket trên hệ thống FACILITY SYSTEM MANAGEMENT:\n- Mã Ticket: ${finalizedTicket.maTicket}\n- Tiêu đề: ${finalizedTicket.tieuDe}\n- Mức độ ưu tiên: ${finalizedTicket.mucDoUuTien}\n- Người giao việc: ${finalizedTicket.nguoiGiaoViec || currentUser.tenNhanVien}\n- Nội dung: ${finalizedTicket.moTaChiTiet}\n\nTrân trọng,\n${emailConfig.senderName}`,
+        body: `Kính gửi ${finalizedTicket.nguoiPhuTrach},\n\nBạn vừa được phân công phụ trách xử lý Ticket trên hệ thống FACILITY SYSTEM MANAGEMENT:\n- Mã Ticket: ${finalizedTicket.maTicket}\n- Tiêu đề: ${finalizedTicket.tieuDe}\n- Mức độ ưu tiên: ${finalizedTicket.mucDoUuTien}\n- Người giao việc: ${finalizedTicket.nguoiGiaoViec || actor.tenNhanVien}\n- Nội dung: ${finalizedTicket.moTaChiTiet}\n\nTrân trọng,\n${emailConfig.senderName}`,
         recipient: targetEmail,
         relatedId: finalizedTicket.maTicket,
         userConfirmed: Boolean(options?.userConfirmedEmail),
@@ -4261,7 +4635,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         module: 'TICKET',
         targetId: finalizedTicket.maTicket,
         targetName: finalizedTicket.tieuDe,
-        reporterName: finalizedTicket.nguoiHoanThanh || currentUser.tenNhanVien,
+        reporterName: finalizedTicket.nguoiHoanThanh || actor.tenNhanVien,
         assignerName: finalizedTicket.nguoiGiaoViec || finalizedTicket.nguoiLap,
         result: finalizedTicket.ketQua || 'Hoàn thành xử lý sự cố',
         details: finalizedTicket.moTaChiTiet,
@@ -4271,7 +4645,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const deleteTicket = (maTicket: string) => {
-    if (!canDeleteRecords(currentUser)) return;
+    if (!canDeleteRecords(currentUserRef.current)) return;
     setTickets((prev) => prev.filter((t) => t.maTicket !== maTicket));
     removeDocCloud('tickets', maTicket);
     addAuditLog('Xóa', 'Tickets', maTicket, `Xóa ticket: ${maTicket}`);
@@ -4291,7 +4665,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const deleteSparePart = (maVatTu: string) => {
-    if (!canDeleteRecords(currentUser)) return;
+    if (!canDeleteRecords(currentUserRef.current)) return;
     setSpareParts((prev) => prev.filter((p) => p.maVatTu !== maVatTu));
     removeDocCloud('spare_parts', maVatTu);
     addAuditLog('Xóa', 'Kho vật tư', maVatTu, `Xóa vật tư: ${maVatTu}`);
@@ -5352,7 +5726,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       soTemChungNhan: params.soTemChungNhan,
       ketQua: params.ketQua,
       ghiChu: params.ghiChu,
-      nguoiCapNhat: currentUser.tenNhanVien,
+      nguoiCapNhat: currentUserRef.current.tenNhanVien,
     };
 
     const updated: SafetyInspectionItem = {
@@ -5398,7 +5772,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const deleteTool = (id: string) => {
-    if (!canDeleteRecords(currentUser)) return;
+    if (!canDeleteRecords(currentUserRef.current)) return;
     const target = tools.find((t) => t.id === id);
     setTools((prev) => prev.filter((t) => t.id !== id));
     removeDocCloud('tools', id);
@@ -5490,7 +5864,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       loaiGiaoDich: params.loaiGiaoDich,
       soLuong: qty,
       nguoiMuon: params.nguoiMuon,
-      nguoiBanGiao: currentUser.tenNhanVien,
+      nguoiBanGiao: currentUserRef.current.tenNhanVien,
       ngayGiaoDich: params.ngayGiaoDich,
       hanTra: params.hanTra,
       tinhTrangKhiTra: params.tinhTrangKhiTra,
@@ -5770,6 +6144,38 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const cleanPassword = passwordInput.trim();
 
+    const prepareAccountSwitch = (nextUser: Employee) => {
+      const prevCode = currentUserRef.current?.maNhanVien?.trim().toUpperCase() || '';
+      const nextCode = nextUser.maNhanVien.trim().toUpperCase();
+      if (prevCode && prevCode !== nextCode) {
+        leavePresenceSession(false);
+        localPresenceRef.current.delete(prevCode);
+        const freshSid = `ses_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
+        presenceSessionIdRef.current = freshSid;
+        try {
+          sessionStorage.setItem('cmms_presence_session_id', freshSid);
+        } catch {
+          // ignore
+        }
+        serverRevisionRef.current = 0;
+        initialServerSyncDoneRef.current = false;
+      }
+
+      // Disconnect any mismatched Firebase Google Auth account so background listeners/retries
+      // NEVER overwrite this employee's identity or server session cookie!
+      const fbEmail = (auth.currentUser?.email || '').trim().toLowerCase();
+      const nextEmail = (nextUser.email || '').trim().toLowerCase();
+      if (fbEmail && (!nextEmail || fbEmail !== nextEmail)) {
+        cloudUserRef.current = null;
+        pendingCloudFbUserRef.current = null;
+        workspaceReadyRef.current = false;
+        setCloudUser(null);
+        setCloudSyncStatus('offline');
+        setCloudSyncError(null);
+        void signOutGmail();
+      }
+    };
+
     // 1. Try authenticated Express server login first so new computers immediately receive the latest synced workspace
     try {
       const resp = await fetch('/api/auth/login', {
@@ -5789,14 +6195,6 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           pendingCloudCount?: number;
         };
         if (data.ok && data.token && data.employee) {
-          serverSessionTokenRef.current = data.token;
-          setHasServerSyncSession(true);
-          if (typeof data.cloudHydrated === 'boolean') {
-            setServerCloudHydrated(data.cloudHydrated);
-          }
-          if (typeof data.pendingCloudCount === 'number') {
-            setPendingCloudOpsCount(data.pendingCloudCount);
-          }
           const localMatch = employeesRef.current.find(
             (e) =>
               e.maNhanVien.trim().toUpperCase() === data.employee!.maNhanVien.trim().toUpperCase()
@@ -5805,11 +6203,21 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ...(localMatch || {}),
             ...data.employee,
           };
+          prepareAccountSwitch(hydratedUser);
+          serverSessionTokenRef.current = data.token;
+          setHasServerSyncSession(true);
+          if (typeof data.cloudHydrated === 'boolean') {
+            setServerCloudHydrated(data.cloudHydrated);
+          }
+          if (typeof data.pendingCloudCount === 'number') {
+            setPendingCloudOpsCount(data.pendingCloudCount);
+          }
           applyCurrentUser(hydratedUser, true);
           setIsAuthenticated(true);
+          setSseReconnectNonce((n) => n + 1);
           // Immediately pull the latest workspace snapshot from server before user interacts
           await pullLatestFromServerInternal(true);
-          if ((data.workspaceRevision || 0) === 0) {
+          if ((data.workspaceRevision || 0) === 0 && hasVerifiedRealLocalData(latestSnapshotRef.current)) {
             await pushSnapshotToServer('local');
           }
           addAuditLog(
@@ -5850,6 +6258,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, message: 'Tên đăng nhập hoặc mật khẩu không chính xác!' };
     }
 
+    prepareAccountSwitch(found);
     applyCurrentUser(found, true);
     setIsAuthenticated(true);
     addAuditLog(
@@ -6089,8 +6498,11 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       keepalive: true,
     }).catch(() => {});
     setIsAuthenticated(false);
+    explicitGoogleConnectRef.current = false;
+    localPresenceRef.current.clear();
     sessionStorage.removeItem('cmms_authenticated');
     sessionStorage.removeItem('cmms_auth_user');
+    sessionStorage.removeItem('cmms_session_user');
     void signOutGmail();
   };
 

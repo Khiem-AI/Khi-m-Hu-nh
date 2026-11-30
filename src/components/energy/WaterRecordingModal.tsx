@@ -190,6 +190,12 @@ export const WaterRecordingModal: React.FC<WaterRecordingModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialMode, editingRecord, currentMonthStr]);
 
+  useEffect(() => {
+    if (isOpen && currentUser.tenNhanVien) {
+      setNguoiGhiDaily(currentUser.tenNhanVien);
+    }
+  }, [isOpen, currentUser.maNhanVien, currentUser.tenNhanVien]);
+
   if (!isOpen) return null;
 
   // Tính tiêu thụ P1 & P2

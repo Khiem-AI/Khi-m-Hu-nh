@@ -1395,7 +1395,27 @@ async function startServer() {
     if (snap && Array.isArray(snap.employees) && snap.employees.length > 0) {
       return snap.employees.filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'));
     }
-    return seedEmployeesDirectory;
+    if (pendingCloudOps.size === 0) {
+      return seedEmployeesDirectory;
+    }
+    const mergedByCode = new Map<string, Record<string, unknown>>();
+    for (const emp of seedEmployeesDirectory) {
+      const code = String(emp.maNhanVien || '').trim().toUpperCase();
+      if (code) mergedByCode.set(code, { ...emp });
+    }
+    for (const op of pendingCloudOps.values()) {
+      if (
+        (op.colName === 'employees_public' || op.colName === 'employees_private') &&
+        op.action === 'upsert' &&
+        op.sanitizedData
+      ) {
+        const code = op.docId.trim().toUpperCase();
+        const existing = mergedByCode.get(code) || { maNhanVien: op.docId };
+        const { password: _removed, ...safePatch } = op.sanitizedData;
+        mergedByCode.set(code, { ...existing, ...safePatch, maNhanVien: existing.maNhanVien || op.docId });
+      }
+    }
+    return Array.from(mergedByCode.values());
   }
 
   app.get('/api/auth/session', (req, res) => {
@@ -1459,10 +1479,22 @@ async function startServer() {
       });
 
       setSessionCookie(res, session.token);
+      const safeMatchedEmployee = matched
+        ? (() => {
+            const { password: _removed, ...rest } = matched;
+            return rest;
+          })()
+        : {
+            maNhanVien,
+            tenNhanVien,
+            chucVu,
+            email: emailLower,
+          };
       res.json({
         ok: true,
         token: session.token,
         expiresAt: session.expiresAt,
+        employee: safeMatchedEmployee,
         workspaceRevision: workspaceStore.revision,
         updatedAt: workspaceStore.updatedAt,
         cloudHydrated: workspaceStore.cloudHydrated,
@@ -1747,7 +1779,32 @@ async function startServer() {
       return;
     }
     const since = Number(req.query.since) || 0;
-    if (workspaceStore.revision === 0 || !workspaceStore.snapshot) {
+    if (!workspaceStore.snapshot) {
+      if (pendingCloudOps.size > 0 && workspaceStore.revision > 0 && since < workspaceStore.revision) {
+        res.json({
+          ok: true,
+          updated: true,
+          revision: workspaceStore.revision,
+          updatedAt: workspaceStore.updatedAt,
+          updatedBy: workspaceStore.updatedBy,
+          cloudHydrated: workspaceStore.cloudHydrated,
+          pendingCloudCount: pendingCloudOps.size,
+          pendingOps: Array.from(pendingCloudOps.values()),
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        updated: false,
+        revision: workspaceStore.revision,
+        updatedAt: workspaceStore.updatedAt,
+        updatedBy: workspaceStore.updatedBy,
+        cloudHydrated: workspaceStore.cloudHydrated,
+        pendingCloudCount: pendingCloudOps.size,
+      });
+      return;
+    }
+    if (workspaceStore.revision === 0) {
       res.json({
         ok: true,
         updated: false,
@@ -1920,6 +1977,13 @@ async function startServer() {
           workspaceStore.updatedBy = actorLabel;
           await persistWorkspace();
         }
+      } else {
+        // Cold-start Render bridge: even before first Cloud hydration, bump revision and broadcast
+        // pendingOps over SSE so all logged-in employees stay live in real time immediately.
+        workspaceStore.revision += 1;
+        workspaceStore.updatedAt = nowIso;
+        workspaceStore.updatedBy = actorLabel;
+        snapshotUpdated = true;
       }
 
       broadcastWorkspaceEvent({

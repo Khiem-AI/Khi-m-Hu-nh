@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useCMMS } from '../context/CMMSContext';
 import { StockTransactionType } from '../types/cmms';
 import { applyStockTransaction, getTodayISODate } from '../utils/cmmsLogic';
@@ -25,6 +25,13 @@ export const StockTransactionModal: React.FC<StockTransactionModalProps> = ({
   const [nguoiThucHien, setNguoiThucHien] = useState(currentUser.tenNhanVien || 'Khiêm Huỳnh');
   const [ghiChu, setGhiChu] = useState('');
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (isOpen && currentUser.tenNhanVien) {
+      setNguoiThucHien(currentUser.tenNhanVien);
+      setNgay(getTodayISODate());
+    }
+  }, [isOpen, currentUser.maNhanVien, currentUser.tenNhanVien]);
 
   if (!isOpen) return null;
 

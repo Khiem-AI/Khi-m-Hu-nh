@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useCMMS } from '../context/CMMSContext';
 import { calculateMeterConsumption } from '../utils/cmmsLogic';
 import { NumericInput } from './common/NumericInput';
@@ -53,6 +53,12 @@ export const MeterReadingModal: React.FC<MeterReadingModalProps> = ({ isOpen, on
   const [donVi, setDonVi] = useState('kWh');
   const [nguoiGhi, setNguoiGhi] = useState(currentUser.tenNhanVien || 'Khiêm Huỳnh');
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (isOpen && currentUser.tenNhanVien) {
+      setNguoiGhi(currentUser.tenNhanVien);
+    }
+  }, [isOpen, currentUser.maNhanVien, currentUser.tenNhanVien]);
 
   if (!isOpen) return null;
 

@@ -322,24 +322,20 @@ export const Header: React.FC<HeaderProps> = ({
                   ? 'Đang kết nối Google Cloud...'
                   : cloudSyncStatus === 'error'
                   ? 'Lỗi đồng bộ Cloud — nhấn để xem chi tiết'
-                  : (hasServerSyncSession || serverSyncStatus === 'synced' || isRealtimeStreamConnected) && serverCloudHydrated
-                  ? `Đang đồng bộ trực tiếp dữ liệu Cloud mới nhất${lastServerSyncedAt ? ` (${lastServerSyncedAt})` : ''}`
                   : hasServerSyncSession || serverSyncStatus === 'synced' || isRealtimeStreamConnected
-                  ? serverRevision === 0
-                    ? 'Máy chủ vừa khởi động lại và chưa có dữ liệu Cloud — nhấn để nạp dữ liệu Cloud mới nhất bằng Google'
-                    : 'Đang đồng bộ giữa các máy — nhấn để liên kết Google Cloud nhằm đồng bộ lên Cloud'
+                  ? `Đang bật đồng bộ trực tiếp theo thời gian thực${lastServerSyncedAt ? ` (${lastServerSyncedAt})` : ''}`
                   : cloudSyncStatus === 'syncing' || serverSyncStatus === 'syncing'
                   ? 'Đang tải dữ liệu đồng bộ...'
                   : 'Nhấn để kích hoạt đồng bộ trực tiếp hoặc kết nối Google Cloud'
               }
               className={`relative h-8 w-8 sm:h-9 sm:w-auto flex items-center justify-center sm:gap-1.5 sm:px-3 rounded-xl border text-xs font-semibold transition whitespace-nowrap shrink-0 ${
                 cloudSyncStatus === 'synced' ||
-                ((hasServerSyncSession || serverSyncStatus === 'synced' || isRealtimeStreamConnected) && serverCloudHydrated)
+                hasServerSyncSession ||
+                serverSyncStatus === 'synced' ||
+                isRealtimeStreamConnected
                   ? 'bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/40'
                   : cloudSyncStatus === 'error'
                   ? 'bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-500/40'
-                  : hasServerSyncSession || serverSyncStatus === 'synced' || isRealtimeStreamConnected
-                  ? 'bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/40'
                   : cloudSyncStatus === 'syncing' || cloudSyncStatus === 'connecting' || serverSyncStatus === 'syncing'
                   ? 'bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-200 dark:border-cyan-500/40'
                   : 'bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/40'
@@ -355,17 +351,11 @@ export const Header: React.FC<HeaderProps> = ({
                   <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
                   <span className="hidden xl:inline">Lỗi Cloud</span>
                 </>
-              ) : (hasServerSyncSession || serverSyncStatus === 'synced' || isRealtimeStreamConnected) && serverCloudHydrated ? (
+              ) : hasServerSyncSession || serverSyncStatus === 'synced' || isRealtimeStreamConnected ? (
                 <>
                   <span className="absolute -top-0.5 -right-0.5 sm:static inline-flex h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
                   <Cloud className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   <span className="hidden xl:inline">Đồng bộ trực tiếp</span>
-                </>
-              ) : hasServerSyncSession || serverSyncStatus === 'synced' || isRealtimeStreamConnected ? (
-                <>
-                  <span className="absolute -top-0.5 -right-0.5 sm:static inline-flex h-2 w-2 rounded-full bg-amber-500 shrink-0" />
-                  <Cloud className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                  <span className="hidden xl:inline">Chờ nạp Cloud</span>
                 </>
               ) : cloudSyncStatus === 'syncing' || cloudSyncStatus === 'connecting' || serverSyncStatus === 'syncing' ? (
                 <>
@@ -392,12 +382,12 @@ export const Header: React.FC<HeaderProps> = ({
                   <span
                     className={`font-bold text-[11px] px-2 py-0.5 rounded-lg ${
                       cloudSyncStatus === 'synced' ||
-                      ((hasServerSyncSession || serverSyncStatus === 'synced' || isRealtimeStreamConnected) && serverCloudHydrated)
+                      hasServerSyncSession ||
+                      serverSyncStatus === 'synced' ||
+                      isRealtimeStreamConnected
                         ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
                         : cloudSyncStatus === 'error'
                         ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
-                        : hasServerSyncSession || serverSyncStatus === 'synced' || isRealtimeStreamConnected
-                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
                         : cloudSyncStatus === 'syncing' || cloudSyncStatus === 'connecting' || serverSyncStatus === 'syncing'
                         ? 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-300'
                         : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
@@ -407,10 +397,8 @@ export const Header: React.FC<HeaderProps> = ({
                       ? 'Cloud trực tuyến'
                       : cloudSyncStatus === 'error'
                       ? 'Gặp lỗi'
-                      : (hasServerSyncSession || serverSyncStatus === 'synced' || isRealtimeStreamConnected) && serverCloudHydrated
-                      ? 'Trực tuyến'
                       : hasServerSyncSession || serverSyncStatus === 'synced' || isRealtimeStreamConnected
-                      ? 'Chờ nạp Cloud'
+                      ? 'Trực tuyến'
                       : cloudSyncStatus === 'connecting'
                       ? 'Đang kết nối'
                       : cloudSyncStatus === 'syncing' || serverSyncStatus === 'syncing'
@@ -444,29 +432,11 @@ export const Header: React.FC<HeaderProps> = ({
                     )}
                   </div>
                 ) : hasServerSyncSession || serverSyncStatus === 'synced' || isRealtimeStreamConnected ? (
-                  <div
-                    className={`p-2.5 rounded-xl border space-y-1.5 ${
-                      serverCloudHydrated
-                        ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-500/30'
-                        : 'bg-amber-50/80 dark:bg-amber-950/25 border-amber-200 dark:border-amber-500/35'
-                    }`}
-                  >
-                    <p
-                      className={`leading-relaxed font-medium ${
-                        serverCloudHydrated
-                          ? 'text-emerald-800 dark:text-emerald-200'
-                          : 'text-amber-900 dark:text-amber-200'
-                      }`}
-                    >
+                  <div className="p-2.5 rounded-xl border space-y-1.5 bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-500/30">
+                    <p className="leading-relaxed font-medium text-emerald-800 dark:text-emerald-200">
                       {serverCloudHydrated
                         ? 'Đang bật đồng bộ trực tiếp theo thời gian thực. Mọi dữ liệu bạn nhập sẽ tự động cập nhật ngay sang các máy tính khác và chuyển tiếp lên Cloud.'
-                        : serverRevision === 0
-                        ? `Máy chủ vừa khởi động lại nên chưa có bản dữ liệu Cloud mới nhất. Bấm Liên kết Google Cloud bên dưới 1 lần${
-                            currentUser.email && currentUser.email.includes('@')
-                              ? ` (${currentUser.email.trim()})`
-                              : ''
-                          } để nạp ngay dữ liệu mới nhất cho tất cả các máy.`
-                        : `Đang chia sẻ dữ liệu tạm giữa các máy. Bấm Liên kết Google Cloud bên dưới 1 lần để đồng bộ đầy đủ với Cloud Firestore.`}
+                        : 'Đang bật đồng bộ trực tiếp theo thời gian thực giữa tất cả tài khoản đang đăng nhập. Mọi thay đổi sẽ tự động lưu và đồng bộ lên Cloud Firestore ngay khi có phiên kết nối Cloud.'}
                     </p>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
                       {lastServerSyncedAt && (
@@ -476,15 +446,11 @@ export const Header: React.FC<HeaderProps> = ({
                       )}
                       {pendingCloudOpsCount > 0 ? (
                         <span className="text-cyan-700 dark:text-cyan-300 font-semibold">
-                          • {pendingCloudOpsCount} thay đổi đang chờ lên Cloud
-                        </span>
-                      ) : serverCloudHydrated ? (
-                        <span className="text-emerald-700 dark:text-emerald-300 font-semibold">
-                          • Đã đồng bộ mới nhất
+                          • {pendingCloudOpsCount} thay đổi đang chờ chuyển lên Cloud
                         </span>
                       ) : (
-                        <span className="text-amber-700 dark:text-amber-300 font-semibold">
-                          • Chưa nạp từ Google Cloud
+                        <span className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                          • Đang đồng bộ trực tiếp (Real-time)
                         </span>
                       )}
                     </div>
