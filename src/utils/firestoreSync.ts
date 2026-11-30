@@ -115,10 +115,22 @@ export function isPermissionDeniedError(err: unknown): boolean {
   );
 }
 
+export function isQuotaExceededError(err: unknown): boolean {
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  if (/resource-exhausted/i.test(code)) return true;
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  return /quota\s*exceeded|resource-exhausted|Free daily read units|hạn mức đọc|vượt hạn mức/i.test(
+    raw
+  );
+}
+
 export function formatFirestoreSyncError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? '');
-  if (raw.includes('Free daily read units per project')) {
-    return 'Dự án Firebase đã vượt hạn mức đọc miễn phí trong ngày (Free tier quota). Vui lòng nâng cấp lên gói Blaze trong Firebase Console để tiếp tục đồng bộ.';
+  if (isQuotaExceededError(err)) {
+    return 'Cloud Firestore đã chạm hạn mức miễn phí trong ngày (Quota exceeded - gói Spark) và sẽ tự động đặt lại vào ngày hôm sau. Hệ thống đã chuyển sang đồng bộ trực tiếp qua máy chủ để bạn tiếp tục làm việc bình thường.';
   }
   if (isPermissionDeniedError(err)) {
     let rejectedEmail = auth.currentUser?.email || '';
@@ -913,8 +925,7 @@ async function fetchCollectionServerFirst<T>(
   try {
     snap = await getDocsFromServer(q);
   } catch (err) {
-    const code = (err as { code?: string })?.code || '';
-    if (code === 'permission-denied') {
+    if (isPermissionDeniedError(err) || isQuotaExceededError(err)) {
       throw err;
     }
     snap = await getDocs(q);

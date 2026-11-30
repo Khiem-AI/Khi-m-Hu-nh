@@ -126,6 +126,7 @@ import {
   deleteCloudDoc,
   formatFirestoreSyncError,
   isPermissionDeniedError,
+  isQuotaExceededError,
   propagateAllowedEmails,
   pullEquipmentAndMaintenanceFromFirestore,
   pullLatestWorkspaceFromFirestore,
@@ -917,6 +918,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const autoInspectionCheckedDateRef = useRef<string>('');
   const pendingGoogleLoginAuditRef = useRef<boolean>(false);
   const explicitGoogleConnectRef = useRef<boolean>(false);
+  const firestoreQuotaExhaustedRef = useRef<boolean>(false);
   // Bearer session token kept strictly in JS memory (never persisted to localStorage/sessionStorage)
   const serverSessionTokenRef = useRef<string | null>(null);
   const serverRevisionRef = useRef<number>(0);
@@ -1119,8 +1121,8 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     employeesOverride?: Employee[]
   ) => {
     const user = cloudUserRef.current;
-    if (!user) {
-      // Internal user without Google Cloud -> merge directly into server snapshot + queue Cloud bridge op
+    if (!user || firestoreQuotaExhaustedRef.current) {
+      // Internal user or Firestore quota reached -> merge directly into server snapshot + queue Cloud bridge op
       queuePendingCloudOp(colName, rawId, 'upsert', sanitizedData, false);
       return;
     }
@@ -1142,6 +1144,15 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setCloudSyncStatus('synced');
       })
       .catch((err) => {
+        if (isQuotaExceededError(err)) {
+          firestoreQuotaExhaustedRef.current = true;
+          queuePendingCloudOp(colName, rawId, 'upsert', sanitizedData, false);
+          cloudUserRef.current = null;
+          setCloudUser(null);
+          setCloudSyncError(formatFirestoreSyncError(err));
+          setCloudSyncStatus(serverSessionTokenRef.current ? 'offline' : 'error');
+          return;
+        }
         if (!isBootAdmin && isPermissionDeniedError(err)) {
           // For collections not directly writable by non-admin Google accounts,
           // queue via server bridge so live SSE syncs immediately and Admin flushes to Cloud seamlessly.
@@ -1384,34 +1395,8 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // ignore transient network errors
     }
-
-    // Optional Cloud Firestore presence mirror (throttled to respect quota)
-    if (cloudUserRef.current) {
-      const last = lastCloudPresencePushRef.current;
-      const shouldPushCloud =
-        forceCloud ||
-        last.tab !== tabId ||
-        last.userCode !== me.maNhanVien ||
-        now - last.ts >= CLOUD_PRESENCE_THROTTLE_MS;
-      if (shouldPushCloud) {
-        lastCloudPresencePushRef.current = { ts: now, tab: tabId, userCode: me.maNhanVien };
-        const safeCode = me.maNhanVien.replace(/[^a-zA-Z0-9_-]/g, '_');
-        const key = `presence_${safeCode}`;
-        syncDoc('settings', key, {
-          key,
-          payload: {
-            maNhanVien: me.maNhanVien,
-            tenNhanVien: me.tenNhanVien,
-            chucVu: me.chucVu,
-            phongBan: me.phongBan || '',
-            currentTab: tabId,
-            currentTabLabel: tabLabel,
-            deviceType,
-            lastActiveAt: now,
-          },
-        });
-      }
-    }
+    // Note: Real-time presence is already handled by Express /api/presence/heartbeat + BroadcastChannel;
+    // avoid writing periodic presence heartbeats to Firestore to protect free-tier daily write/read quota.
   };
 
   const refreshOnlineUsers = async () => {
@@ -1496,7 +1481,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
 
   const removeDocCloud = (colName: string, rawId: string) => {
-    if (!cloudUserRef.current) {
+    if (!cloudUserRef.current || firestoreQuotaExhaustedRef.current) {
       queuePendingCloudOp(colName, rawId, 'delete', undefined, false);
       return;
     }
@@ -1510,6 +1495,15 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setCloudSyncStatus('synced');
       })
       .catch((err) => {
+        if (isQuotaExceededError(err)) {
+          firestoreQuotaExhaustedRef.current = true;
+          queuePendingCloudOp(colName, rawId, 'delete', undefined, false);
+          cloudUserRef.current = null;
+          setCloudUser(null);
+          setCloudSyncError(formatFirestoreSyncError(err));
+          setCloudSyncStatus(serverSessionTokenRef.current ? 'offline' : 'error');
+          return;
+        }
         if (!isBootAdmin && isPermissionDeniedError(err)) {
           queuePendingCloudOp(colName, rawId, 'delete', undefined, false);
           setCloudSyncError(null);
@@ -2359,7 +2353,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const flushPendingCloudOpsToFirestore = async (): Promise<number> => {
     const user = cloudUserRef.current;
-    if (!user || flushingCloudOpsRef.current) return 0;
+    if (!user || flushingCloudOpsRef.current || firestoreQuotaExhaustedRef.current) return 0;
     if (!serverSessionTokenRef.current) {
       const restored = await restoreServerSessionFromCookie();
       const matchingFb = getMatchingFirebaseUser();
@@ -2431,7 +2425,15 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
             );
             succeededIds.push(op.opId);
           }
-        } catch {
+        } catch (opErr) {
+          if (isQuotaExceededError(opErr)) {
+            firestoreQuotaExhaustedRef.current = true;
+            cloudUserRef.current = null;
+            setCloudUser(null);
+            setCloudSyncError(formatFirestoreSyncError(opErr));
+            setCloudSyncStatus(serverSessionTokenRef.current ? 'offline' : 'error');
+            break;
+          }
           // If a non-admin Cloud user cannot write an Admin-only doc, leave it queued for Admin
         }
       }
@@ -2617,34 +2619,17 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (data.updated && data.snapshot) {
         markHasVerifiedSyncedData();
         applyWorkspaceSnapshotToState(data.snapshot);
-        // If this browser is connected as Cloud Admin and received newer edits from another device (e.g. internal user),
-        // mirror those changes up to Cloud Firestore ONLY when the server snapshot is genuinely Cloud-hydrated.
-        const cloudU = cloudUserRef.current;
+        // Delta mutations from internal users are already queued individually in pendingCloudOps
+        // and flushed per-document via flushPendingCloudOpsToFirestore(); NEVER re-push all 22 collections
+        // with forcePushAll on every revision bump (which burns thousands of Firestore writes per day).
         if (
           !forceFull &&
-          data.cloudHydrated === true &&
-          prevRev > 0 &&
-          typeof data.revision === 'number' &&
-          data.revision > prevRev &&
-          cloudU &&
-          cloudU.email.trim().toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL
+          !firestoreQuotaExhaustedRef.current &&
+          cloudUserRef.current &&
+          typeof data.pendingCloudCount === 'number' &&
+          data.pendingCloudCount > 0
         ) {
-          const mergedForCloud: WorkspaceSnapshotData = {
-            ...latestSnapshotRef.current,
-            ...data.snapshot,
-            employees: employeesRef.current,
-          };
-          void seedOrPushWorkspaceToFirestore(cloudU.uid, cloudU.email, mergedForCloud, {
-            forcePushAll: true,
-            knownCloudIds: knownCloudIdsRef.current,
-          })
-            .then(() => {
-              setLastSyncedAt(new Date().toLocaleTimeString('vi-VN'));
-              setCloudSyncStatus('synced');
-            })
-            .catch(() => {
-              // Non-fatal background mirror
-            });
+          void flushPendingCloudOpsToFirestore();
         }
         return {
           success: true,
@@ -2781,6 +2766,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const hydrateServerFromCloudIfNeeded = async (): Promise<void> => {
+    if (firestoreQuotaExhaustedRef.current) return;
     const fbUser = getMatchingFirebaseUser();
     const cloudInfo =
       cloudUserRef.current && fbUser
@@ -2796,16 +2782,27 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await flushPendingCloudOpsToFirestore();
       let snapshotToPush = latestSnapshotRef.current;
       let canPush = workspaceReadyRef.current;
-      try {
-        const pulled = await pullLatestWorkspaceFromFirestore(
-          cloudInfo.email,
-          cloudInfo.uid,
-          knownCloudIdsRef.current
-        );
-        snapshotToPush = applyPulledCloudDataToState(pulled);
-        canPush = pulled.workspaceMetaExists || pulled.totalLoaded > 0 || canPush;
-      } catch {
-        // Fallback to already-synced in-memory Cloud snapshot if Firestore pull hits a transient blip
+      // Only perform a full Firestore pull if this tab has NOT already loaded Cloud state
+      if (!canPush && !firestoreQuotaExhaustedRef.current) {
+        try {
+          const pulled = await pullLatestWorkspaceFromFirestore(
+            cloudInfo.email,
+            cloudInfo.uid,
+            knownCloudIdsRef.current
+          );
+          snapshotToPush = applyPulledCloudDataToState(pulled);
+          canPush = pulled.workspaceMetaExists || pulled.totalLoaded > 0 || canPush;
+        } catch (err) {
+          if (isQuotaExceededError(err)) {
+            firestoreQuotaExhaustedRef.current = true;
+            cloudUserRef.current = null;
+            setCloudUser(null);
+            setCloudSyncError(formatFirestoreSyncError(err));
+            setCloudSyncStatus(serverSessionTokenRef.current ? 'offline' : 'error');
+            return;
+          }
+          // Fallback to already-synced in-memory Cloud snapshot if Firestore pull hits a transient blip
+        }
       }
       if (canPush) {
         let pushed = await pushSnapshotToServer('cloud', snapshotToPush);
@@ -2988,6 +2985,35 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const hasServerSession = await establishCloudServerSession(fbUser);
       if (cancelled) return;
 
+      const handleQuotaFallback = async (err: unknown) => {
+        firestoreQuotaExhaustedRef.current = true;
+        cleanupListeners();
+        cloudUserRef.current = null;
+        pendingCloudFbUserRef.current = null;
+        setCloudUser(null);
+        const quotaMsg = formatFirestoreSyncError(err);
+        if (hasServerSession || serverSessionTokenRef.current) {
+          await pullLatestFromServerInternal(true);
+          if (cancelled) return;
+          setCloudSyncStatus('offline');
+          setCloudSyncError(quotaMsg);
+        } else {
+          setCloudSyncStatus('error');
+          setCloudSyncError(quotaMsg);
+        }
+      };
+
+      if (firestoreQuotaExhaustedRef.current) {
+        if (hasServerSession || serverSessionTokenRef.current) {
+          await pullLatestFromServerInternal(true);
+        }
+        cloudUserRef.current = null;
+        pendingCloudFbUserRef.current = null;
+        setCloudUser(null);
+        setCloudSyncStatus('offline');
+        return;
+      }
+
       if (isBootAdmin) {
         try {
           await seedOrPushWorkspaceToFirestore(
@@ -3000,6 +3026,10 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           workspaceReadyRef.current = true;
         } catch (err) {
           if (cancelled) return;
+          if (isQuotaExceededError(err)) {
+            await handleQuotaFallback(err);
+            return;
+          }
           setCloudSyncError(formatFirestoreSyncError(err));
           setCloudSyncStatus('error');
         }
@@ -3007,9 +3037,16 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       // CRITICAL: Flush queued edits submitted by internal users directly into Cloud Firestore BEFORE pulling
       // so internal user entries are persisted to Cloud and NEVER overwritten!
-      if (hasServerSession) {
+      if (hasServerSession && !firestoreQuotaExhaustedRef.current) {
         await flushPendingCloudOpsToFirestore();
         if (cancelled) return;
+      }
+
+      if (firestoreQuotaExhaustedRef.current) {
+        if (hasServerSession || serverSessionTokenRef.current) {
+          await pullLatestFromServerInternal(true);
+        }
+        return;
       }
 
       // Force a server-first pull from Firestore immediately so new computers bypass stale cache
@@ -3101,6 +3138,10 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       } catch (err) {
         if (cancelled) return;
+        if (isQuotaExceededError(err)) {
+          await handleQuotaFallback(err);
+          return;
+        }
         if (!isBootAdmin && isPermissionDeniedError(err)) {
           // Non-admin user whose Gmail isn't yet propagated to all Firestore docs:
           // fall back cleanly to live server SSE sync without showing any error banner.
@@ -3120,9 +3161,13 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setCloudSyncStatus('error');
       }
 
-      if (cancelled) return;
+      if (cancelled || firestoreQuotaExhaustedRef.current) return;
 
       const onSnapError = (err: Error) => {
+        if (isQuotaExceededError(err)) {
+          void handleQuotaFallback(err);
+          return;
+        }
         if (!isBootAdmin && isPermissionDeniedError(err)) {
           cleanupListeners();
           cloudUserRef.current = null;
@@ -3561,6 +3606,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const connectCloudWithGoogle = async (): Promise<{ success: boolean; message: string }> => {
+    firestoreQuotaExhaustedRef.current = false;
     setCloudSyncStatus('connecting');
     setCloudSyncError(null);
     pendingGoogleLoginAuditRef.current = true;
@@ -3709,7 +3755,20 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       try {
         const cloudUserNow = cloudUserRef.current;
-        if (cloudUserNow) {
+        if (cloudUserNow && !firestoreQuotaExhaustedRef.current) {
+          // Automatic tab-switch refresh: live onSnapshot listeners are ALREADY pushing changes in real time,
+          // so avoid burning hundreds of extra Firestore reads on every tab click!
+          if (!isManual && workspaceReadyRef.current) {
+            if (serverSessionTokenRef.current || hasServerSyncSession) {
+              await flushPendingCloudOpsToFirestore();
+            }
+            return {
+              success: true,
+              updated: false,
+              message: 'Dữ liệu đang được cập nhật trực tiếp theo thời gian thực.',
+            };
+          }
+
           // Ensure any queued internal-user mutations are flushed to Cloud before reading fresh state
           if (serverSessionTokenRef.current || hasServerSyncSession) {
             await flushPendingCloudOpsToFirestore();
@@ -3825,6 +3884,23 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         return serverRes;
       } catch (err) {
+        if (isQuotaExceededError(err)) {
+          firestoreQuotaExhaustedRef.current = true;
+          cloudUserRef.current = null;
+          setCloudUser(null);
+          const quotaMsg = formatFirestoreSyncError(err);
+          setCloudSyncError(quotaMsg);
+          setCloudSyncStatus(serverSessionTokenRef.current ? 'offline' : 'error');
+          if (serverSessionTokenRef.current) {
+            const fallbackRes = await pullLatestFromServerInternal(true);
+            return {
+              success: fallbackRes.success,
+              updated: fallbackRes.updated,
+              message: fallbackRes.success ? quotaMsg : fallbackRes.message,
+            };
+          }
+          return { success: false, updated: false, message: quotaMsg };
+        }
         const msg = formatFirestoreSyncError(err);
         return {
           success: false,
