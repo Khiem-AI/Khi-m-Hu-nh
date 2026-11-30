@@ -10,6 +10,7 @@ import {
   canViewCosts,
   getEffectiveAllowedViews,
   getTodayISODate,
+  isAdminLevel,
 } from '../../utils/cmmsLogic';
 import { CameraCaptureInput } from '../common/CameraCaptureInput';
 import { SmartHorizontalScroll } from '../common/SmartHorizontalScroll';
@@ -351,9 +352,11 @@ export const EmployeesTab: React.FC = () => {
             <h3 className="text-lg font-extrabold text-slate-100">{currentUser.tenNhanVien}</h3>
             <div className="flex items-center gap-2">
               <span className="text-xs text-indigo-300 font-semibold">{currentUser.chucVu}</span>
-              <span className="text-[10px] text-slate-400 font-mono">
-                {getEffectiveAllowedViews(currentUser).length}/{APP_VIEW_OPTIONS.length} phân hệ hiển thị
-              </span>
+              {isAdminLevel(currentUser) && (
+                <span className="text-[10px] text-slate-400 font-mono">
+                  {getEffectiveAllowedViews(currentUser).length}/{APP_VIEW_OPTIONS.length} phân hệ hiển thị
+                </span>
+              )}
             </div>
           </div>
         </div>

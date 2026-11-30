@@ -365,12 +365,14 @@ export const Navigation: React.FC<NavigationProps> = ({
     <div className="flex min-h-full flex-col justify-between py-4 px-3 space-y-4">
       {/* Nav List */}
       <div className="space-y-1">
-        <div className="px-3 py-1.5 text-[11px] font-bold tracking-wide text-slate-500 dark:text-slate-400 flex items-center justify-between">
-          <span>{UI_TEXTS.navigation.sectionTitle}</span>
-          <span className="font-mono text-[10px] tabular-nums">
-            {visibleNavItems.length}/{navItems.length}
-          </span>
-        </div>
+        {adminAccess && (
+          <div className="px-3 py-1.5 text-[11px] font-bold tracking-wide text-slate-500 dark:text-slate-400 flex items-center justify-between">
+            <span>{UI_TEXTS.navigation.sectionTitle}</span>
+            <span className="font-mono text-[10px] tabular-nums">
+              {visibleNavItems.length}/{navItems.length}
+            </span>
+          </div>
+        )}
 
         {visibleNavItems.map((item) => {
           const Icon = item.icon;
