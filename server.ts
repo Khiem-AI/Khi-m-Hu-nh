@@ -825,6 +825,8 @@ async function startServer() {
   const activeSessions = new Map<string, AuthSessionRecord>();
   const credentialsStore = new Map<string, StoredCredential>();
   const pendingCloudOps = new Map<string, PendingCloudOp>();
+  const deletedDailyCheckIds = new Map<string, number>();
+  const DELETED_DAILY_CHECK_TTL_MS = 24 * 60 * 60 * 1000;
   const sseClients = new Set<express.Response>();
   let seedEmployeesDirectory: Record<string, unknown>[] = [];
   const workspaceStore: WorkspaceStoreState = {
@@ -1086,6 +1088,9 @@ async function startServer() {
       });
 
       if (op.action === 'delete') {
+        if (op.colName === 'daily_area_checks') {
+          deletedDailyCheckIds.set(targetId, Date.now());
+        }
         if (idx === -1) return false;
         currentArr.splice(idx, 1);
         snapshot[arrayMeta.key] = currentArr;
@@ -1094,8 +1099,14 @@ async function startServer() {
 
       if (!op.sanitizedData) return false;
       const { password: _removed, ...safeDoc } = op.sanitizedData;
+      if (op.colName === 'daily_area_checks') {
+        deletedDailyCheckIds.delete(targetId);
+      }
       if (idx >= 0) {
-        currentArr[idx] = { ...currentArr[idx], ...safeDoc };
+        currentArr[idx] =
+          op.colName === 'daily_area_checks'
+            ? mergeDailyAreaCheckItem(currentArr[idx], safeDoc)
+            : { ...currentArr[idx], ...safeDoc };
       } else if (arrayMeta.prepend) {
         currentArr.unshift(safeDoc);
       } else {
@@ -1180,6 +1191,105 @@ async function startServer() {
     return Array.from(byId.values())
       .sort((a, b) => String(b[timeField] || '').localeCompare(String(a[timeField] || '')))
       .slice(0, maxItems);
+  }
+
+  function pruneDeletedDailyCheckIds(): void {
+    const now = Date.now();
+    for (const [id, ts] of deletedDailyCheckIds.entries()) {
+      if (now - ts > DELETED_DAILY_CHECK_TTL_MS) {
+        deletedDailyCheckIds.delete(id);
+      }
+    }
+  }
+
+  function mergeDailyAreaCheckItem(
+    existingItem: Record<string, unknown>,
+    incomingItem: Record<string, unknown>
+  ): Record<string, unknown> {
+    const merged: Record<string, unknown> = { ...existingItem, ...incomingItem };
+    const existingReports = Array.isArray(existingItem.baoCaoTheoNgay)
+      ? (existingItem.baoCaoTheoNgay as Record<string, unknown>[])
+      : [];
+    const incomingReports = Array.isArray(incomingItem.baoCaoTheoNgay)
+      ? (incomingItem.baoCaoTheoNgay as Record<string, unknown>[])
+      : [];
+
+    if (existingReports.length > 0 || incomingReports.length > 0) {
+      const byDay = new Map<string, Record<string, unknown>>();
+      for (const r of existingReports) {
+        if (!r || typeof r !== 'object') continue;
+        const day = String(r.ngay || '').trim();
+        if (day) byDay.set(day, r);
+      }
+      for (const r of incomingReports) {
+        if (!r || typeof r !== 'object') continue;
+        const day = String(r.ngay || '').trim();
+        if (!day) continue;
+        const prev = byDay.get(day);
+        if (!prev) {
+          byDay.set(day, r);
+        } else {
+          const prevTime = String(prev.thoiGianBaoCao || '');
+          const nextTime = String(r.thoiGianBaoCao || '');
+          const prevText = String(prev.baoCaoThucTe || '').trim();
+          const nextText = String(r.baoCaoThucTe || '').trim();
+          // Prefer whichever report has a newer timestamp, or richer content if timestamps tie
+          if (nextTime > prevTime || (nextTime === prevTime && (nextText.length >= prevText.length || r.trangThai === 'Đã hoàn thành'))) {
+            byDay.set(day, { ...prev, ...r });
+          }
+        }
+      }
+      const mergedReports = Array.from(byDay.values()).sort((a, b) =>
+        String(a.ngay || '').localeCompare(String(b.ngay || ''))
+      );
+      merged.baoCaoTheoNgay = mergedReports;
+      // Preserve latest overall report metadata if existing had a newer report than incoming
+      const existingTime = String(existingItem.thoiGianBaoCao || '');
+      const incomingTime = String(incomingItem.thoiGianBaoCao || '');
+      if (existingTime && (!incomingTime || existingTime > incomingTime)) {
+        if (existingItem.baoCaoThucTe) merged.baoCaoThucTe = existingItem.baoCaoThucTe;
+        if (existingItem.nguoiBaoCao) merged.nguoiBaoCao = existingItem.nguoiBaoCao;
+        merged.thoiGianBaoCao = existingItem.thoiGianBaoCao;
+        if (existingItem.anhHienTruong && !incomingItem.anhHienTruong) {
+          merged.anhHienTruong = existingItem.anhHienTruong;
+        }
+      }
+    }
+    return merged;
+  }
+
+  function mergeDailyAreaChecksArrays(
+    existingVal: unknown,
+    incomingVal: unknown
+  ): Record<string, unknown>[] {
+    pruneDeletedDailyCheckIds();
+    const byId = new Map<string, Record<string, unknown>>();
+    if (Array.isArray(existingVal)) {
+      for (const item of existingVal) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const id = String(rec.id || '').trim();
+        if (!id || deletedDailyCheckIds.has(id)) continue;
+        byId.set(id, rec);
+      }
+    }
+    if (Array.isArray(incomingVal)) {
+      for (const item of incomingVal) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const id = String(rec.id || '').trim();
+        if (!id || deletedDailyCheckIds.has(id)) continue;
+        const prev = byId.get(id);
+        byId.set(id, prev ? mergeDailyAreaCheckItem(prev, rec) : rec);
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => {
+      const endCmp = String(b.ngayKetThuc || b.ngayKiemTra || '').localeCompare(
+        String(a.ngayKetThuc || a.ngayKiemTra || '')
+      );
+      if (endCmp !== 0) return endCmp;
+      return String(b.ngayKiemTra || '').localeCompare(String(a.ngayKiemTra || ''));
+    });
   }
 
   await loadPersistedWorkspaceState();
@@ -2067,6 +2177,7 @@ async function startServer() {
         source?: unknown;
         hasVerifiedRealData?: unknown;
         credentialSeeds?: unknown;
+        forceReplace?: unknown;
       };
 
       if (!body.snapshot || typeof body.snapshot !== 'object' || Array.isArray(body.snapshot)) {
@@ -2238,6 +2349,7 @@ async function startServer() {
       }
 
       // Preserve union of append-only auditLogs & emailLogs across concurrent users so no login/activity log is ever lost
+      const forceReplace = body.forceReplace === true && session.isAdmin;
       if (workspaceStore.snapshot) {
         cleanSnapshot.auditLogs = mergeAppendOnlyLogArrays(
           workspaceStore.snapshot.auditLogs,
@@ -2251,6 +2363,13 @@ async function startServer() {
           'timestamp',
           2000
         );
+        // Protect dailyAreaChecks from being overwritten by stale snapshots or out-of-order Cloud mirrors
+        if (!forceReplace) {
+          cleanSnapshot.dailyAreaChecks = mergeDailyAreaChecksArrays(
+            workspaceStore.snapshot.dailyAreaChecks,
+            cleanSnapshot.dailyAreaChecks
+          );
+        }
       }
 
       // Replay any still-pending Cloud ops onto cleanSnapshot so in-flight internal user edits are never overwritten

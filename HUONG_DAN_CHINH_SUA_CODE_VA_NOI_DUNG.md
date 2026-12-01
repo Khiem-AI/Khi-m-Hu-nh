@@ -1,6 +1,6 @@
 # HƯỚNG DẪN CHỈNH SỬA CODE & NỘI DUNG HIỂN THỊ (FACILITY SYSTEM MANAGEMENT)
 
-Tài liệu này hướng dẫn chi tiết cấu trúc mã nguồn mới nhất, cách chỉnh sửa giao diện chữ, dữ liệu khởi tạo, biểu giá năng lượng, ma trận phân quyền RBAC, công việc đầu ngày, hệ thống gửi Email HTML / thông báo Web, đồng bộ Firebase Firestore, công thức dự báo chi phí, mẫu xuất Excel và quy trình thêm tính năng mới có **tự động cập nhật tài liệu**.
+Tài liệu này hướng dẫn chi tiết cấu trúc mã nguồn mới nhất, cách chỉnh sửa giao diện chữ, dữ liệu khởi tạo, mẫu báo cáo tháng chuẩn Hạ tầng Nhà máy (FM), biểu đồ năng lượng 3 năm & biểu giá, ma trận phân quyền RBAC, công việc đầu ngày, đấu nối Utility/LOTO & giờ chạy MNK, hệ thống gửi Email HTML / thông báo Web, tự động sao lưu Google Drive 24/7 (kèm 6 file Excel), đồng bộ Firebase Firestore và quy trình thêm tính năng mới có **tự động cập nhật tài liệu**.
 
 > **Cơ chế tự động cập nhật**: Khi thêm phân hệ mới, component mới hoặc chạy `npm run sync-docs` / `npm run build`, cây thư mục mã nguồn và bảng ánh xạ tính năng dưới đây sẽ tự động cập nhật theo file thực tế trong dự án.
 
@@ -14,24 +14,24 @@ Tài liệu này hướng dẫn chi tiết cấu trúc mã nguồn mới nhất,
 - `metadata.json`: Tên, mô tả và quyền truy cập thiết bị (camera)
 - `package.json`: Danh sách thư viện & lệnh build/dev/start/lint/sync-docs
 - `vite.config.ts`: Cấu hình Vite, React, Tailwind v4 & cổng dev server 3000
-- `server.ts`: Express server tích hợp Vite dev middleware, API gửi Email (/api/send-email) & chống gửi trùng trong ngày
+- `server.ts`: Express server tích hợp Vite dev middleware, API gửi Email (/api/send-email), lưu trữ cục bộ (CMMS_DATA_DIR) & API Sao lưu tự động 24/7 lên Google Drive kèm 6 file Excel (.xlsx)
 - `firestore.rules`: Quy tắc bảo mật Cloud Firestore theo RBAC & schema validation
 - `firebase-blueprint.json`: Bản thiết kế schema toàn bộ collection Firestore
-- `.env.example`: Mẫu biến môi trường (NODE_ENV, SMTP, RESEND_API_KEY, EMAIL_WEBHOOK_URL...)
+- `.env.example`: Mẫu biến môi trường (NODE_ENV, CMMS_DATA_DIR, SMTP, RESEND_API_KEY, EMAIL_WEBHOOK_URL, GDRIVE_BACKUP_WEBHOOK_URL, GDRIVE_BACKUP_SECRET)
 
 #### Cấu hình UI (`src/config`)
 - `src/config/uiTexts.ts`: [QUAN TRỌNG] Toàn bộ nội dung chữ, tên menu & nhãn form giao diện
 
 #### Kiểu dữ liệu (`src/types`)
-- `src/types/cmms.ts`: Định nghĩa kiểu dữ liệu (Interface), APP_VIEW_OPTIONS, DailyAreaCheck & hằng số điện/nước
+- `src/types/cmms.ts`: Định nghĩa kiểu dữ liệu (Interface), APP_VIEW_OPTIONS, MonthlyBoardReportConfig, Utility/Compressor, DailyAreaCheck & hằng số điện/nước
 
 #### Dữ liệu mẫu (`src/data`)
 - `src/data/equipment_parsed.json`: Dữ liệu danh sách thiết bị gốc đã chuẩn hóa JSON
 - `src/data/initialData.ts`: Dữ liệu mẫu ban đầu (Thiết bị, Nhân viên, Vật tư, Dự án, Kiểm định, Dụng cụ, Công việc đầu ngày...)
-- `src/data/utilityAndCompressorData.ts`: Module mới được phát hiện tự động trong mã nguồn
+- `src/data/utilityAndCompressorData.ts`: Dữ liệu chuẩn hóa cho phân hệ Đấu Nối Utility (LOTO) & Theo Dõi Giờ Chạy Máy Nén Khí
 
 #### State & Context (`src/context`)
-- `src/context/CMMSContext.tsx`: State trung tâm, LocalStorage, Firestore sync, đăng nhập, phân quyền, Email/Web Notification & Sao lưu
+- `src/context/CMMSContext.tsx`: State trung tâm, LocalStorage, Firestore sync, đăng nhập, phân quyền, Báo cáo tháng, Email/Web Notification & Sao lưu
 
 #### Nghiệp vụ & Tính toán (`src/utils`)
 - `src/utils/cmmsLogic.test.ts`: Unit test kiểm tra logic nghiệp vụ CMMS
@@ -44,10 +44,10 @@ Tài liệu này hướng dẫn chi tiết cấu trúc mã nguồn mới nhất,
 - `src/utils/firestoreSync.ts`: Sanitizer payload, đồng bộ snapshot & real-time listener với Cloud Firestore
 - `src/utils/gmailAuth.ts`: Xác thực OAuth phía client để gửi email qua Gmail API
 - `src/utils/imageUtils.tsx`: Xử lý ảnh Google Drive, nén ảnh chụp và ảnh dự phòng
-- `src/utils/utilityCompressorCsv.ts`: Module mới được phát hiện tự động trong mã nguồn
+- `src/utils/utilityCompressorCsv.ts`: Nhập/xuất CSV cho dữ liệu Đấu Nối Utility và Giờ Chạy Máy Nén Khí
 
 #### Layout & Modals (`src/components`)
-- `src/components/BackupDataModal.tsx`: Trung tâm Sao lưu JSON/Excel/Google Drive & Khôi phục (ID1460 / Owner)
+- `src/components/BackupDataModal.tsx`: Trung tâm Sao lưu JSON/Excel, Tự động Sao lưu Google Drive 24/7 (kèm 6 file Excel phân hệ) & Khôi phục (ID1460 / Owner)
 - `src/components/CostModal.tsx`: Ghi nhận / Sửa chứng từ chi phí
 - `src/components/CostPredictiveAnalysis.tsx`: Phân tích & biểu đồ D3 xu hướng dự báo chi phí 6 tháng tới
 - `src/components/EquipmentDetailModal.tsx`: Xem chi tiết thông số kỹ thuật & lịch sử thiết bị
@@ -69,50 +69,54 @@ Tài liệu này hướng dẫn chi tiết cấu trúc mã nguồn mới nhất,
 - `src/components/common/GoogleSignInButton.tsx`: Nút đăng nhập / kết nối tài khoản Google đồng bộ Cloud
 - `src/components/common/MultiAssigneePicker.tsx`: Bộ chọn nhiều nhân viên thực hiện cùng lúc
 - `src/components/common/NumericInput.tsx`: Ô nhập số định dạng chuẩn
-- `src/components/common/PurchaseRequestSection.tsx`: Module mới được phát hiện tự động trong mã nguồn
+- `src/components/common/PurchaseRequestSection.tsx`: Phân hệ Đề xuất mua sắm vật tư, phụ tùng & dụng cụ có quy trình phê duyệt
 - `src/components/common/SmartHorizontalScroll.tsx`: Thanh cuộn ngang đồng bộ đầu/cuối bảng dữ liệu lớn
 - `src/components/common/WebNotificationToast.tsx`: Hiển thị thông báo nổi trực tiếp trên Web (miễn phí)
 - `src/components/common/WorkAssignmentModal.tsx`: Form Giao việc nhiều người & gửi Email thông báo
 
 #### Biểu đồ Dashboard (`src/components/dashboard`)
 - `src/components/dashboard/MaintenanceD3Summary.tsx`: Biểu đồ D3 phân tích quá hạn & lịch trọng điểm trên Dashboard
-- `src/components/dashboard/MonthlyTicketsMaintenanceChart.tsx`: Module mới được phát hiện tự động trong mã nguồn
+- `src/components/dashboard/MonthlyTicketsMaintenanceChart.tsx`: Biểu đồ đối chiếu khối lượng Tickets sự cố & Bảo trì theo từng tháng
 
 #### Phân hệ Năng lượng (`src/components/energy`)
 - `src/components/energy/DailyPowerModal.tsx`: Nhập liệu chỉ số điện hàng ngày
 - `src/components/energy/DailyReadingsWithAlerts.tsx`: Bảng chỉ số điện/nước hàng ngày & cảnh báo vượt ngưỡng
-- `src/components/energy/EnergyCompareDashboard.tsx`: Dashboard phân tích & so sánh tiêu thụ điện EVN / Solar theo khung giờ
+- `src/components/energy/EnergyCompareDashboard.tsx`: Dashboard phân tích & so sánh tiêu thụ điện EVN / Solar theo khung giờ & 3 năm
 - `src/components/energy/MeterReadingEditModal.tsx`: Chỉnh sửa bản ghi chỉ số đồng hồ điện/nước đã chốt
 - `src/components/energy/MonthlyEnergyTrendChart.tsx`: Biểu đồ xu hướng tiêu thụ điện năng theo tháng
 - `src/components/energy/Power10DaysModal.tsx`: Nhập liệu điện chu kỳ 10 ngày
-- `src/components/energy/TariffConfigModal.tsx`: Cấu hình đơn giá điện EVN, Solar, Nước & tỷ giá USD
+- `src/components/energy/TariffConfigModal.tsx`: Cấu hình đơn giá điện EVN, Solar (chiết khấu %), Nước & tỷ giá USD
+- `src/components/energy/ThreeYearMonthlyEnergyChart.tsx`: Biểu đồ cột nhóm / đường xu hướng so sánh tổng điện năng từng tháng qua 3 năm (2024–2026)
 - `src/components/energy/WaterCompareDashboard.tsx`: Dashboard phân tích & so sánh tiêu thụ nước theo kỳ
 - `src/components/energy/WaterRecordingModal.tsx`: Nhập liệu chỉ số nước tháng
-- `src/components/energy/ZoneEnergyAnalysisSection.tsx`: Module mới được phát hiện tự động trong mã nguồn
+- `src/components/energy/ZoneEnergyAnalysisSection.tsx`: Phân tích chi tiết tiêu thụ điện theo 3 khu vực Production, Utility & Office
+
+#### Phân hệ Báo cáo (`src/components/reports`)
+- `src/components/reports/MonthlyReportCustomizerPanel.tsx`: Bảng tùy chỉnh báo cáo tháng, 4 mẫu chuẩn FM, mục tiêu KPI, HSE & đánh giá tự động 6 hệ thống hạ tầng
 
 #### Các Tab chức năng (`src/components/tabs`)
 - `src/components/tabs/AdminDashboardTab.tsx`: Dashboard Admin D3: OEE, MTBF, MTTR & tỷ lệ PM/CM (Chỉ Admin)
 - `src/components/tabs/AuditLogTab.tsx`: Nhật ký tác động toàn hệ thống (hiển thị chính xác ID & tên tài khoản, xuất CSV)
-- `src/components/tabs/CompressorRuntimeTab.tsx`: Module mới được phát hiện tự động trong mã nguồn
+- `src/components/tabs/CompressorRuntimeTab.tsx`: Theo dõi giờ chạy máy nén khí theo tháng & cảnh báo chu kỳ thay vật tư tiêu hao
 - `src/components/tabs/CostTab.tsx`: Quản lý chi phí & Phân tích dự báo ngân sách 6 tháng tới (ẩn với KTV)
 - `src/components/tabs/DashboardTab.tsx`: Tổng quan O&M, KPI, công việc của tôi, lịch 30 ngày & nút Download CSV (ẩn với Kỹ thuật viên)
 - `src/components/tabs/DocumentsTab.tsx`: Tra cứu tài liệu SOP, File & Checklist tương tác (ẩn xóa với KTV)
 - `src/components/tabs/EmailAlertsTab.tsx`: Cấu hình thông báo Web miễn phí & Email tự động, mẫu HTML & nhật ký gửi
 - `src/components/tabs/EmployeePerformanceTab.tsx`: Đánh giá hiệu quả nhân viên & biểu đồ D3 (Chỉ Admin)
 - `src/components/tabs/EmployeesTab.tsx`: Quản lý nhân sự & phân quyền View theo tài khoản
-- `src/components/tabs/EnergyTab.tsx`: Giám sát & phân tích năng lượng Điện - Nước
+- `src/components/tabs/EnergyTab.tsx`: Giám sát & phân tích năng lượng Điện - Nước, biểu đồ 3 năm & phân bổ 3 khu vực
 - `src/components/tabs/EquipmentTab.tsx`: Danh mục máy móc thiết bị & QR Code (Kỹ thuật viên chỉ sửa, không xóa)
 - `src/components/tabs/MaintenanceTab.tsx`: Kế hoạch định kỳ (KTV chỉ xem), Lịch sử (Bảo trì vs Sửa chữa), Lịch kéo thả & Xuất Excel
-- `src/components/tabs/MonthlyBoardReportTab.tsx`: Module mới được phát hiện tự động trong mã nguồn
+- `src/components/tabs/MonthlyBoardReportTab.tsx`: Báo cáo tháng chuẩn bộ phận Quản lý Cơ sở Hạ tầng Nhà máy, tùy chỉnh linh hoạt, in PDF/HTML/CSV & gửi Email BGĐ
 - `src/components/tabs/MorningChecksTab.tsx`: Công việc đầu ngày: phân quyền kiểm tra Vòng trong, Vòng Ngoài, Phòng Utility & ghi nhận báo cáo
 - `src/components/tabs/MyTasksTab.tsx`: Danh sách công việc được giao cho tài khoản đang đăng nhập
 - `src/components/tabs/ProfileTab.tsx`: Hồ sơ cá nhân, phép năm & đổi mật khẩu
 - `src/components/tabs/ProjectsTab.tsx`: Quản lý Dự án kỹ thuật (WBS, Kanban, Cột mốc, Rủi ro, Ngân sách — ẩn xóa & chi phí với KTV)
 - `src/components/tabs/SafetyInspectionTab.tsx`: Quản lý Kiểm định an toàn & Hiệu chuẩn có nhắc lịch & gửi mail tự động
-- `src/components/tabs/SparePartsTab.tsx`: Kho phụ tùng & Nhật ký xuất nhập kho (ẩn giá & xóa với KTV)
+- `src/components/tabs/SparePartsTab.tsx`: Kho phụ tùng, Nhật ký xuất nhập kho & Đề xuất mua sắm (ẩn giá & xóa với KTV)
 - `src/components/tabs/TicketsTab.tsx`: Quản lý Tickets sự cố & sửa chữa (KTV chỉ sửa, không xóa)
 - `src/components/tabs/ToolsManagementTab.tsx`: Quản lý Dụng cụ & Đồ nghề, sổ Mượn/Trả & hạn hiệu chuẩn (KTV chỉ sửa, không xóa)
-- `src/components/tabs/UtilityConnectivityTab.tsx`: Module mới được phát hiện tự động trong mã nguồn
+- `src/components/tabs/UtilityConnectivityTab.tsx`: Tra cứu đấu nối nguồn cấp Utility (Điện, Nước lạnh, Khí nén...) & quy trình cô lập LOTO
 
 #### Scripts tự động hóa (`scripts`)
 - `scripts/build_real_cmms_data.py`: Script Python tạo dữ liệu thiết bị & lịch sử thực tế từ CSV
@@ -177,9 +181,10 @@ export const UI_TEXTS = {
     sectionTitle: 'Phân Hệ Quản Lý',
     items: {
       dashboard: { label: 'Tổng Quan O&M', desc: '' },
+      monthly_report: { label: 'Báo Cáo Tháng', desc: '' },
       morning_checks: { label: 'Công Việc Đầu Ngày', desc: '' },
-      inspection_calibration: { label: 'Kiểm Định & Hiệu Chuẩn', desc: '' },
-      tools: { label: 'Dụng Cụ & Đồ Nghề', desc: '' },
+      utility_connectivity: { label: 'Đấu Nối Utility', desc: '' },
+      compressor_runtime: { label: 'Giờ Chạy MNK', desc: '' },
       // ...
     },
   },
@@ -187,23 +192,24 @@ export const UI_TEXTS = {
 ```
 
 - **Đổi tên Menu**: Sửa `label` trong `UI_TEXTS.navigation.items.<ma_menu>` và đồng bộ trong `APP_VIEW_OPTIONS` tại **`src/types/cmms.ts`** để tên trong bảng Phân quyền View khớp với Sidebar.
-- **Đổi tiêu đề trang / nút form**: Sửa trong `UI_TEXTS.dashboard`, `UI_TEXTS.tabs` (bao gồm `tabs.morningChecks`, `tabs.profile`...), `UI_TEXTS.workAssignment`.
+- **Đổi tiêu đề trang / nút form**: Sửa trong `UI_TEXTS.dashboard`, `UI_TEXTS.tabs`, `UI_TEXTS.workAssignment`.
 - **Ẩn chú thích**: Đặt giá trị chuỗi rỗng `''`.
 
 ---
 
-## 4. Cách Chỉnh Sửa Dữ Liệu Khởi Tạo (`src/data/initialData.ts`)
+## 4. Cách Chỉnh Sửa Dữ Liệu Khởi Tạo (`src/data/`)
 
-Các mảng dữ liệu mẫu chính trong **`src/data/initialData.ts`**:
-- `INITIAL_EQUIPMENT`: Danh sách thiết bị và mã QR.
-- `INITIAL_MAINTENANCE_PLANS` & `INITIAL_MAINTENANCE_HISTORY`: Kế hoạch & lịch sử bảo trì/sửa chữa.
-- `INITIAL_SAFETY_INSPECTIONS`: Danh sách thiết bị kiểm định an toàn / hiệu chuẩn.
-- `INITIAL_TOOLS` & `INITIAL_TOOL_LOGS`: Dụng cụ đồ nghề & nhật ký mượn/trả.
-- `INITIAL_DAILY_AREA_CHECKS`: Mẫu công việc đầu ngày cho 3 khu vực (`Vòng trong`, `Vòng Ngoài`, `Phòng Utility`).
-- `INITIAL_PROJECTS`: Danh sách dự án kỹ thuật (WBS, cột mốc, rủi ro, chi phí).
-- `INITIAL_TICKETS`, `INITIAL_SPARE_PARTS`, `INITIAL_STOCK_TRANSACTIONS`, `INITIAL_COST_RECORDS`, `INITIAL_DOCUMENTS`.
-- `INITIAL_EMPLOYEES`: Tài khoản nhân sự (bao gồm `ID1460` Khiem Huynh — Admin, `ID0344` Tuấn Lê — Người quản lý, cùng các kỹ thuật viên).
-- `INITIAL_POWER_10DAYS` & `INITIAL_WATER_MONTHLY`: Dữ liệu điện 10 ngày và nước tháng.
+1. **`src/data/initialData.ts`**:
+   - `INITIAL_EQUIPMENT`: Danh sách thiết bị và mã QR.
+   - `INITIAL_MAINTENANCE_PLANS` & `INITIAL_MAINTENANCE_HISTORY`: Kế hoạch & lịch sử bảo trì/sửa chữa.
+   - `INITIAL_SAFETY_INSPECTIONS`: Danh sách thiết bị kiểm định an toàn / hiệu chuẩn.
+   - `INITIAL_TOOLS` & `INITIAL_TOOL_LOGS`: Dụng cụ đồ nghề & nhật ký mượn/trả.
+   - `INITIAL_DAILY_AREA_CHECKS`: Mẫu công việc đầu ngày cho 3 khu vực (`Vòng trong`, `Vòng Ngoài`, `Phòng Utility`).
+   - `INITIAL_PROJECTS`, `INITIAL_TICKETS`, `INITIAL_SPARE_PARTS`, `INITIAL_STOCK_TRANSACTIONS`, `INITIAL_COST_RECORDS`, `INITIAL_DOCUMENTS`, `INITIAL_PURCHASE_REQUESTS`.
+   - `INITIAL_EMPLOYEES`: Tài khoản nhân sự (bao gồm `ID1460` Khiem Huynh — Admin và các nhân sự khác).
+   - `INITIAL_POWER_10DAYS` & `INITIAL_WATER_MONTHLY`: Dữ liệu điện 10 ngày và nước tháng.
+2. **`src/data/utilityAndCompressorData.ts`**:
+   - Dữ liệu khởi tạo cho bảng **Đấu Nối Utility / LOTO** (`INITIAL_UTILITY_CONNECTIVITY`) và thông số giờ chạy / định mức vật tư tiêu hao **Máy Nén Khí** (`INITIAL_COMPRESSOR_RUNTIME`).
 
 > **Lưu ý về bộ nhớ trình duyệt (`localStorage`)**:
 > Trình duyệt lưu dữ liệu đang dùng theo khóa phiên bản `CMMS_DATA_VERSION` trong **`src/context/CMMSContext.tsx`**.
@@ -211,105 +217,109 @@ Các mảng dữ liệu mẫu chính trong **`src/data/initialData.ts`**:
 
 ---
 
-## 5. Cách Điều Chỉnh Phân Quyền, Nghiệp Vụ & Công Thức Tính Toán
+## 5. Cách Điều Chỉnh Phân Quyền, Nghiệp Vụ & Các Phân Hệ Trọng Tâm
 
 ### A. Hệ Thống Phân Quyền RBAC (`src/utils/cmmsLogic.ts` & `src/components/tabs/EmployeesTab.tsx`)
 Toàn bộ logic phân quyền theo chức vụ tập trung tại **`src/utils/cmmsLogic.ts`**:
 - `isAdminLevel(user)`: Trả về `true` cho `Owner`, `Admin`, `Quản trị viên` hoặc mã nhân viên/username `ID1460`.
-- `canAccessBackup(user)`: Giới hạn Trung tâm Sao lưu / Khôi phục cho `ID1460` và `Owner`.
-- `ADMIN_ONLY_VIEWS`: Hiện khóa riêng `admin_dashboard` và `employee_performance` cho cấp Admin/Owner.
-- `COST_RESTRICTED_VIEWS` & `canViewCosts(user)`: Trả về `false` cho `Kỹ thuật viên` và `Nhân viên vận hành` → ẩn tab `costs` và toàn bộ dữ liệu đơn giá/chi phí/ngân sách trong `DashboardTab`, `EquipmentTab`, `MaintenanceTab`, `SparePartsTab`, `ProjectsTab`.
-- `canDeleteRecords(user)`: Trả về `false` cho `Kỹ thuật viên` và `Nhân viên vận hành` → ẩn nút xóa và chặn xóa trong `CMMSContext` đối với Thiết bị, Tickets, Dụng cụ đồ nghề, Kho phụ tùng, Lịch sử bảo trì, Tài liệu SOP (`DocumentsTab`), Dự án (`ProjectsTab`) và Công việc đầu ngày (`MorningChecksTab`).
-- `canManageMaintenancePlans(user)`: Trả về `false` cho `Kỹ thuật viên` và `Nhân viên vận hành` → chỉ được xem Kế hoạch bảo trì (không sửa, dời lịch kéo thả, giao việc hay xóa kế hoạch). Cũng dùng để giới hạn quyền tạo/sửa mẫu phân công trong `MorningChecksTab`.
-- `canExportCSV(user)`: Trả về `false` cho `Kỹ thuật viên` và `Nhân viên vận hành` → ẩn nút **Download CSV** trong `DashboardTab.tsx`.
-- `getEffectiveAllowedViews(user)` và `getDefaultViewsForRole(...)` trong `EmployeesTab.tsx`: Quy định danh sách View mặc định khi tạo nhân viên mới hoặc chưa tùy chỉnh `allowedViews`.
+- `canAccessBackup(user)`: Giới hạn Trung tâm Sao lưu / Khôi phục & Google Drive 24/7 cho `ID1460` và `Owner`.
+- `ADMIN_ONLY_VIEWS`: Khóa riêng `admin_dashboard` và `employee_performance` cho cấp Admin/Owner.
+- `COST_RESTRICTED_VIEWS` & `canViewCosts(user)`: Trả về `false` cho `Kỹ thuật viên` và `Nhân viên vận hành` → ẩn tab `costs` và toàn bộ dữ liệu đơn giá/chi phí/ngân sách.
+- `canDeleteRecords(user)`: Trả về `false` cho `Kỹ thuật viên` và `Nhân viên vận hành` → ẩn nút xóa và chặn xóa trong `CMMSContext`.
+- `canManageMaintenancePlans(user)`: Trả về `false` cho `Kỹ thuật viên` và `Nhân viên vận hành` → chỉ xem Kế hoạch bảo trì (không sửa/kéo thả/xóa).
+- `canExportCSV(user)`: Trả về `false` cho `Kỹ thuật viên` và `Nhân viên vận hành` → ẩn nút xuất CSV trên Dashboard & Báo cáo.
 
-### B. Chu Kỳ Bảo Trì & Kiểm Định (`src/utils/cmmsLogic.ts`)
-- `calculateNextMaintenanceDate`, `getMaintenanceStatus`, `syncPlansWithHistory`.
-- `getHistoryWorkType`: Phân loại `'Bảo trì theo kế hoạch'` vs `'Sửa chữa'` (nếu là sửa chữa sẽ không đẩy lịch kỳ bảo trì tiếp theo).
-- `getInspectionStatus`, `getInspectionDaysRemaining`, `calculateNextInspectionDate`: Tính hạn kiểm định và số ngày nhắc trước (`nhacTruocNgay`).
+### B. Báo Cáo Tháng Chuẩn Hạ Tầng Nhà Máy & Tùy Chỉnh (`src/components/tabs/MonthlyBoardReportTab.tsx` & `src/components/reports/MonthlyReportCustomizerPanel.tsx`)
+- **Kiểu dữ liệu (`src/types/cmms.ts`)**: `MonthlyBoardReportConfig`, `MonthlyReportPreset` (`'fm_standard' | 'executive_summary' | 'technical_no_cost' | 'custom'`), `MonthlyReportSectionFlags`, `InfrastructureSystemAssessment`, `MonthlyReportHseSummary`, `MonthlyBoardReportRecord`, `MonthlyBoardReportsStore`.
+- **Cấu hình mặc định & Mẫu chuẩn FM**: Nằm trong `buildDefaultFMReportConfig`, `getPresetSections`, `PRESET_DEFINITIONS` và `INFRA_BUCKETS` (6 nhóm hệ thống hạ tầng: Điện/Solar, Lạnh/HVAC, Khí nén, Cấp nước/XLNT, PCCC/HSE, Nhà xưởng/Kết cấu) tại **`src/components/reports/MonthlyReportCustomizerPanel.tsx`**.
+  - Để đổi tên công ty, tên bộ phận, tiền tố số hiệu (`FM-RPT-YYYY-MM`) hoặc ngưỡng mục tiêu KPI mặc định (`98% / 95% / 25%`), chỉnh trực tiếp trong `buildDefaultFMReportConfig`.
+  - Để thêm/sửa từ khóa phân loại thiết bị vào 6 hệ thống hạ tầng tự động, chỉnh mảng `INFRA_BUCKETS`.
+- **Lưu trữ & Đồng bộ Cloud**: `saveMonthlyBoardReport(record, { defaultBoardRecipients, defaultCcRecipients, defaultReportConfig })` trong **`src/context/CMMSContext.tsx`** đồng bộ vào Firestore document `settings/monthly_board_reports` (tương thích ngược hoàn toàn với các kỳ báo cáo cũ).
+- **Đồng bộ đầu ra**: Cờ `reportConfig.sections.*` và `reportConfig.includeFinancials` kiểm soát đồng thời giao diện xem/in PDF (`window.print()`), xuất HTML A4 (`handleDownloadHtmlReport`), tạo nội dung Email (`buildBoardEmailPayload`) và xuất CSV (`handleExportCsv`).
 
-### C. Phân Hệ Công Việc Đầu Ngày (`src/components/tabs/MorningChecksTab.tsx`)
-- Định nghĩa dữ liệu trong **`src/types/cmms.ts`**: `DailyInspectionArea` (`'Vòng trong' | 'Vòng Ngoài' | 'Phòng Utility'`), `DailyAreaCheckShift`, `DailyAreaCheckStatus`, `DailyAreaCheckResult`, `DailyAreaCheck`.
-- Mẫu mô tả công việc chuẩn cho 3 khu vực nằm trong hằng số `AREA_META` ở đầu **`src/components/tabs/MorningChecksTab.tsx`**.
-- Actions trong **`src/context/CMMSContext.tsx`**: `addDailyAreaCheck`, `updateDailyAreaCheck`, `submitDailyAreaCheckReport`, `deleteDailyAreaCheck` (đã gắn guard `canDeleteRecords`, đồng bộ Firestore `daily_area_checks` và ghi `AuditLog`).
+### C. Năng Lượng Điện – Nước, Biểu Đồ 3 Năm & Phân Tích 3 Khu Vực (`src/components/energy/`)
+- **Biểu đồ so sánh 3 năm (2024 – 2025 – 2026)**: Component **`src/components/energy/ThreeYearMonthlyEnergyChart.tsx`** sử dụng Recharts (`BarChart`, `ComposedChart`, `LineChart`, `ReferenceLine`) với 3 chế độ xem (`grouped`, `combo`, `line`), bật/tắt từng năm, tooltip tính % YoY và bảng 12 tháng thu gọn. Được nhúng trong **`src/components/energy/EnergyCompareDashboard.tsx`**.
+- **Phân tích 3 khu vực (`Production`, `Utility`, `Office`)**: Quản lý tại **`src/components/energy/ZoneEnergyAnalysisSection.tsx`**.
+- **Đơn giá mặc định & Chiết khấu Solar**: Chỉnh `DEFAULT_ENERGY_TARIFF_CONFIG` trong **`src/types/cmms.ts`** và hàm `calculatePowerRecordCost` / `getSolarDiscountPct` trong **`src/utils/cmmsLogic.ts`**.
 
-### D. Mô Hình Dự Báo Chi Phí Bảo Trì 6 Tháng (`src/utils/costForecasting.ts` & `src/components/CostPredictiveAnalysis.tsx`)
-- Hàm `buildSixMonthCostForecast` tổng hợp dữ liệu thực tế từ `costRecords`, `stockTransactions` (`Xuất kho sử dụng` × `donGia`) và `maintenanceHistory` theo cửa sổ `lookbackMonths` (`3` hoặc `6` tháng), kết hợp làm mượt trung bình/trung vị (`0.55 * mean + 0.45 * median`).
-- Chi phí bảo trì tương lai được tính bằng cách duyệt chu kỳ từng `MaintenancePlan` + lịch `safetyInspections` qua 6 tháng tới, cộng với đường hồi quy tuyến tính OLS (`computeLinearRegression`) và biên độ tin cậy mở rộng dần (`10%` → `22%`).
-- Để chỉnh chi phí định mức mặc định khi thiết bị chưa có lịch sử chi phí, sửa hàm `getDefaultCycleUnitCost` trong **`src/utils/costForecasting.ts`**.
+### D. Đấu Nối Utility (LOTO) & Giờ Chạy Máy Nén Khí (`UtilityConnectivityTab.tsx`, `CompressorRuntimeTab.tsx`)
+- Kiểu dữ liệu `UtilityConnectivityItem`, `CompressorUnitSpec`, `CompressorMonthlyLog`, `CompressorRuntimeStore` nằm trong **`src/types/cmms.ts`**.
+- Tiện ích nhập/xuất CSV nằm trong **`src/utils/utilityCompressorCsv.ts`**.
+- Lưu đồng bộ lên Cloud Firestore tại `settings/utility_connectivity` và `settings/compressor_runtime`.
 
-### E. KPI Dashboard Admin OEE / MTBF / MTTR (`src/components/tabs/AdminDashboardTab.tsx`)
-- Công thức Availability, Performance, Quality (`OEE = A × P × Q`), MTBF (giờ) và MTTR (phút) nằm trong khối `useMemo` chính của `AdminDashboardTab.tsx`.
-- Ngưỡng chuẩn thế giới (World-Class OEE `85%`) được vẽ trên biểu đồ đồng hồ D3 trong cùng file.
-
-### F. Biểu Giá Điện EVN, Solar, Nước (`src/types/cmms.ts` & `src/components/energy/`)
-- Đơn giá mặc định: `DEFAULT_ENERGY_TARIFF_CONFIG` trong **`src/types/cmms.ts`**.
-- Danh sách đồng hồ: `EVN_DAILY_PANEL_METERS`, `SOLAR_DAILY_PANEL_METERS`, `WATER_DAILY_METERS` trong **`src/types/cmms.ts`**.
-- Logic tính chi phí điện 3 khung giờ & so sánh kỳ: **`src/components/energy/EnergyCompareDashboard.tsx`**, **`src/components/energy/WaterCompareDashboard.tsx`**, **`src/components/tabs/EnergyTab.tsx`** và **`src/components/energy/TariffConfigModal.tsx`**.
-
-### G. Lịch Bảo Trì Kéo Thả, Nhật Ký Đăng Nhập & Xuất Excel
-- Hàm `rescheduleMaintenancePlan(planId, newDate)` trong **`src/context/CMMSContext.tsx`** xử lý kéo thả đổi lịch trong `MaintenanceTab.tsx` và đồng bộ `equipment.hanBaoTriTiepTheo`.
-- **Nhật ký đăng nhập/đăng xuất**: Trong **`src/context/CMMSContext.tsx`** (`loginWithCredentials`, `logout`) sử dụng `actorOverride` đúng tài khoản vừa đăng nhập/đăng xuất (tránh đọc nhầm `currentUserRef` cũ khi chuyển user), đồng thời **`src/components/tabs/AuditLogTab.tsx`** tách riêng ID nhân viên và tên người thao tác khi hiển thị và xuất CSV.
-- **Điểm hiệu quả nhân viên**: chỉnh trọng số tại **`src/components/tabs/EmployeePerformanceTab.tsx`** (`50% Hoàn thành + 30% Đạt chuẩn + 20% Kỷ luật đúng hạn`).
-- **Mẫu Excel (`.xlsx`)**: chỉnh tiêu đề cột, tên Sheet và khung ký duyệt in ấn trong **`src/utils/excelExport.ts`**.
+### E. Chu Kỳ Bảo Trì, Kiểm Định, Công Việc Đầu Ngày & Dự Báo Chi Phí 6 Tháng
+- **Chu kỳ bảo trì & kiểm định**: `calculateNextMaintenanceDate`, `getHistoryWorkType`, `getInspectionStatus`, `calculateNextInspectionDate` trong **`src/utils/cmmsLogic.ts`**.
+- **Công việc đầu ngày (`MorningChecksTab.tsx`)**: Mẫu mô tả 3 khu vực (`Vòng trong`, `Vòng Ngoài`, `Phòng Utility`) nằm ở hằng số `AREA_META`.
+- **Dự báo chi phí 6 tháng (`src/utils/costForecasting.ts`)**: `buildSixMonthCostForecast` kết hợp lịch sử tiêu hao, chu kỳ bảo trì, lịch kiểm định và hồi quy tuyến tính OLS (`computeLinearRegression`).
+- **KPI OEE / MTBF / MTTR (`AdminDashboardTab.tsx`)** và **Điểm hiệu quả nhân viên (`EmployeePerformanceTab.tsx`)** sử dụng D3/Recharts.
+- **Mẫu xuất Excel (`.xlsx`)**: Chỉnh tiêu đề cột, tên Sheet và khung ký duyệt in ấn trong **`src/utils/excelExport.ts`** (phía client) và hàm `buildModuleExcelFiles()` trong **`server.ts`** (phía server cho sao lưu Drive).
 
 ---
 
-## 6. Hệ Thống Email HTML, Thông Báo Web & Backend (`server.ts`)
+## 6. Máy Chủ Express, Email HTML & Tự Động Sao Lưu Google Drive 24/7 (`server.ts`)
 
-### A. Máy Chủ Express & Vite (`server.ts`)
-- Chạy cổng `3000` (`PORT` trong env), gắn `vite.middlewares` khi dev (`NODE_ENV !== 'production'`) và serve `dist/` khi production (`NODE_ENV=production`).
-- Cung cấp endpoint:
-  - `GET /api/email-status`: Kiểm tra trạng thái cấu hình SMTP / Resend / Webhook trên server.
-  - `POST /api/send-email`: Nhận payload `{ to, cc, subject, body, htmlBody, sender, type, relatedId }`, ưu tiên gửi theo thứ tự **Google Apps Script Webhook** (nếu được cấu hình hợp lệ) → **Resend API** (`RESEND_API_KEY`) → **SMTP Nodemailer** (`SMTP_USER`, `SMTP_PASS`, timeout cấu hình gọn tránh treo kết nối).
-- **Chống gửi Email trùng lặp trong ngày**:
-  - `server.ts` dùng `sentEmailDailyCache` (theo ngày Việt Nam `Asia/Ho_Chi_Minh`) + `inFlightEmailMap` và khóa `buildEmailDedupKey(...)` để chặn việc gửi lặp cùng nội dung tới cùng người nhận nhiều lần trong ngày.
-  - Phía client trong `CMMSContext.tsx` cũng có lớp chống trùng ngày (`AUTO-EMAIL-DEDUP`, `AUTO-INSPECTION-REMINDER`) trước khi gọi API.
+![Kiến trúc đồng bộ và sao lưu tự động 24/7 từ CMMS & Render lên Google Drive](src/assets/images/guide_gdrive_backup_flow_1796111636907.jpg)
 
-### B. Giao Diện Email HTML & Thông Báo Web Miễn Phí
-- **Mẫu Email HTML (`src/utils/emailTemplates.ts`)**: Hàm `buildProfessionalEmailHtml` sinh email HTML chuẩn bảng màu công nghiệp theo loại thông báo (khẩn cấp, quá hạn, kiểm định, hoàn tất công việc...).
-- **Thông báo Web (`src/components/common/WebNotificationToast.tsx` & `CMMSContext.tsx`)**: Hỗ trợ `NotificationDeliveryMode` (`'web' | 'email' | 'both'`). Chế độ `'web'` dùng In-App Toast + Browser `Notification` API hoàn toàn miễn phí.
+*Sơ đồ kiến trúc API sao lưu 2 chiều (Push & 24/7 Scheduled Pull) trong `server.ts` và `BackupDataModal.tsx`.*
+
+### A. Máy Chủ Express, Lưu Trữ Bền Vững & API Email (`server.ts`)
+- Chạy cổng `3000` (`PORT`), gắn `vite.middlewares` ở môi trường dev và phục vụ thư mục `dist/` ở production.
+- **Thư mục lưu dữ liệu máy chủ (`CMMS_DATA_DIR`)**: Mặc định lưu tại `.cmms-server-data/workspace-state.json` và `gdrive-backup-state.json`. Khi triển khai lên **Render**, trỏ `CMMS_DATA_DIR` tới đường dẫn mount của **Render Persistent Disk** để giữ nguyên dữ liệu sau mỗi lần deploy.
+- **Email API**: `GET /api/email-status` và `POST /api/send-email` (ưu tiên Apps Script Webhook → Resend → SMTP), tích hợp `sentEmailDailyCache` chống gửi trùng trong ngày theo múi giờ `Asia/Ho_Chi_Minh`.
+
+### B. Hệ Thống Tự Động Sao Lưu Google Drive 24/7 + 6 File Excel Phân Hệ
+- **Endpoints trong `server.ts`**:
+  - `GET /api/backup/gdrive/status`: Trả về trạng thái cấu hình webhook, lịch tự động, chế độ `includeModuleExcels` và lịch sử các lần sao lưu gần nhất.
+  - `POST /api/backup/gdrive/config`: Cập nhật cấu hình lịch sao lưu máy chủ và tùy chọn đính kèm 6 file Excel.
+  - `POST /api/backup/gdrive/trigger`: Đẩy ngay bản sao lưu JSON + 6 file `.xlsx` (Base64) sang Google Apps Script Webhook (`validateAppsScriptWebhookUrl` chỉ chấp nhận URL hợp lệ `https://script.google.com/macros/.../exec`).
+  - `GET /api/backup/gdrive/pull`: Cho phép **Google Apps Script Time-driven Trigger** tự kéo dữ liệu JSON + 6 file Excel về Drive 24/7 (xác thực timing-safe qua header `x-backup-secret` hoặc query `secret` so khớp `GDRIVE_BACKUP_SECRET`).
+- **Hàm sinh 6 file Excel phía server (`buildModuleExcelFiles`)**: Sử dụng thư viện `xlsx` để tạo 6 workbook (`FSM_01_BaoTri_SuaChua`, `FSM_02_Tickets_SuVu`, `FSM_03_Dien_10_Ngay`, `FSM_04_Nuoc_Thang`, `FSM_05_VatTu_PhuTung`, `FSM_06_ThietBi`).
+- **Giao diện cấu hình & Sinh mã Apps Script**: Nằm tại Tab 2 trong **`src/components/BackupDataModal.tsx`**.
 
 ### C. Biến Môi Trường (`.env.example`)
-- Các biến cấu hình gồm: `NODE_ENV`, `PORT`, `APP_URL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `RESEND_API_KEY`, `RESEND_FROM`, `EMAIL_WEBHOOK_URL`. Không lưu secret trực tiếp trong mã nguồn.
+- Không lưu secret trực tiếp trong mã nguồn; cấu hình qua biến môi trường:
+  - Hệ thống & Lưu trữ: `NODE_ENV`, `PORT`, `APP_URL`, `CMMS_DATA_DIR`
+  - Email: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `RESEND_API_KEY`, `RESEND_FROM`, `EMAIL_WEBHOOK_URL`
+  - Sao lưu Google Drive 24/7: `GDRIVE_BACKUP_WEBHOOK_URL`, `GDRIVE_BACKUP_SECRET`
 
 ---
 
 ## 7. Đồng Bộ Cloud Firestore & Quy Tắc Bảo Mật (`firestore.rules`)
 
 - **Schema chuẩn**: Khai báo trong **`firebase-blueprint.json`**.
-- **Sanitizer & Sync**: Quản lý tại **`src/utils/firestoreSync.ts`** (`sanitizeEquipment`, `sanitizeDailyAreaCheck`, `seedOrPushWorkspaceToFirestore`, `subscribeCloudCollection`, `upsertCloudDoc`...). Mọi collection đều giới hạn độ dài chuỗi và kích thước ảnh (`clampDataUrl` <= 440 KB) để an toàn dưới ngưỡng 1 MB/document của Firestore.
+- **Sanitizer & Sync**: Quản lý tại **`src/utils/firestoreSync.ts`** (giới hạn chuỗi & kích thước ảnh `clampDataUrl <= 440 KB` để an toàn dưới giới hạn 1 MB/document của Firestore).
 - **Quy tắc bảo mật (`firestore.rules`)**:
-  - Áp dụng xác thực người dùng (`isSignedIn()`), thành viên workspace (`isMemberOnDoc`), khóa immutable keys, validate schema từng collection (bao gồm `isValidDailyAreaCheck`) và chỉ `isAdmin()` mới được `delete` dữ liệu trên Cloud.
-  - Sau mỗi lần chỉnh sửa `firestore.rules`, **bắt buộc** chạy kiểm tra lint bảo mật và triển khai lại rules:
+  - Bắt buộc `isSignedIn()`, `isMemberOnDoc`, khóa immutable keys, validate schema từng collection và chỉ `isAdmin()` mới được `delete` dữ liệu trên Cloud.
+  - Sau mỗi lần sửa `firestore.rules`, chạy kiểm tra bảo mật:
     ```bash
     npx eslint firestore.rules
     ```
 
 ---
 
-## 8. Cách Sửa Màu Sắc, Giao Diện Sáng/Tối & Font Chữ
+## 8. Đính Kèm / Cập Nhật Hình Ảnh Minh Họa Trong Tài Liệu `.md`
 
-- Toàn bộ giao diện sử dụng **Tailwind CSS v4** trong từng component (`src/components/**`).
-- Quy tắc chuyển đổi **Nền Sáng (`html.light`)** và font chữ (`Plus Jakarta Sans`, `JetBrains Mono`) nằm tại **`src/index.css`**.
-- Tiêu đề trang trình duyệt (`<title>`) và thẻ `<meta>` nằm tại **`index.html`**.
+- Các hình ảnh minh họa của 2 file tài liệu được đặt tại **`src/assets/images/`** (VD: `guide_dashboard_overview_*.jpg`, `guide_monthly_fm_report_*.jpg`, `guide_energy_3year_chart_*.jpg`, `guide_utility_loto_compressor_*.jpg`, `guide_gdrive_backup_flow_*.jpg`).
+- Cú pháp nhúng ảnh chuẩn Markdown (tương thích GitHub, VS Code Preview, Notion, Obsidian, xuất PDF):
+  ```markdown
+  ![Mô tả nội dung ảnh](src/assets/images/ten_file_anh.jpg)
+  ```
+- Nếu bạn muốn thay bằng ảnh chụp màn hình thực tế từ hệ thống của nhà máy, chỉ cần lưu ảnh mới vào `src/assets/images/` (hoặc `docs/images/`) và cập nhật đường dẫn tương ứng trong `HUONG_DAN_SU_DUNG_APP.md`.
 
 ---
 
 ## 9. Quy Trình Thêm Tính Năng Mới & Tự Động Cập Nhật Tài Liệu
 
-Mỗi khi bạn bổ sung một tính năng hoặc phân hệ (Tab) mới vào app:
+Mỗi khi bổ sung một phân hệ (Tab) hoặc module mới vào ứng dụng:
 
-1. Tạo component Tab mới trong `src/components/tabs/TenTabMoi.tsx`.
+1. Tạo component Tab mới trong `src/components/tabs/TenTabMoi.tsx` (hoặc sub-component trong `src/components/<nhom>/`).
 2. Đăng ký mã `id` phân hệ vào `APP_VIEW_OPTIONS` trong **`src/types/cmms.ts`** và `UI_TEXTS.navigation.items` trong **`src/config/uiTexts.ts`**.
 3. Gắn icon & mục menu trong **`src/components/Navigation.tsx`**, cập nhật quyền mặc định trong `src/utils/cmmsLogic.ts` & `src/components/tabs/EmployeesTab.tsx`, và render tab theo `activeTab` trong **`src/App.tsx`**.
-4. Nếu có collection mới trên Cloud: cập nhật **`firebase-blueprint.json`**, **`firestore.rules`**, **`src/utils/firestoreSync.ts`** và kiểm tra `npx eslint firestore.rules`.
-5. Chạy lệnh đồng bộ tài liệu (hoặc chạy `npm run build` — script `prebuild` sẽ tự chạy bước này):
+4. Bổ sung mô tả file trong `FILE_DESCRIPTIONS` (và `CORE_DOCUMENTED_VIEWS` nếu có Tab mới) tại **`scripts/syncDocs.ts`**.
+5. Chạy lệnh đồng bộ tài liệu (hoặc `npm run build` — script `prebuild` tự chạy bước này):
    ```bash
    npm run sync-docs
    ```
-   Script **`scripts/syncDocs.ts`** sẽ tự động quét mã nguồn và cập nhật ngay lập tức cả **`HUONG_DAN_SU_DUNG_APP.md`** lẫn **`HUONG_DAN_CHINH_SUA_CODE_VA_NOI_DUNG.md`** với phân hệ mới, đường dẫn file mới và thông số cấu hình hiện hành.
 
 ---
 
@@ -318,7 +328,7 @@ Mỗi khi bạn bổ sung một tính năng hoặc phân hệ (Tab) mới vào a
 - **Cài đặt thư viện**: `npm install`
 - **Chạy môi trường phát triển (cổng 3000)**: `npm run dev`
 - **Chạy bản Production**: `NODE_ENV=production npm start`
-- **Đồng bộ thủ công tài liệu hướng dẫn**: `npm run sync-docs`
+- **Đồng bộ thủ công 2 file tài liệu `.md`**: `npm run sync-docs`
 - **Kiểm tra lỗi TypeScript**: `npm run lint`
 - **Kiểm tra bảo mật Firestore Rules**: `npx eslint firestore.rules`
 - **Biên dịch bản Production (tự đồng bộ docs trước khi build)**: `npm run build`

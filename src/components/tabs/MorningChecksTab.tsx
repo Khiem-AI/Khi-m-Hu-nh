@@ -211,6 +211,10 @@ export const MorningChecksTab: React.FC = () => {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [selectedPreviewDayByCheck, setSelectedPreviewDayByCheck] = useState<Record<string, string>>({});
 
+  useEffect(() => {
+    setOnlyMyChecks(!canManageAssignments);
+  }, [currentUser.maNhanVien, canManageAssignments]);
+
   // Modal 0: Edit Job Templates ("Sửa công việc mẫu")
   const [isTemplateModalOpen, setIsTemplateModalOpen] = useState(false);
   const [templateArea, setTemplateArea] = useState<DailyInspectionArea>('Vòng trong');
@@ -328,8 +332,12 @@ export const MorningChecksTab: React.FC = () => {
     const myPending = dailyAreaChecks.filter(
       (c) => matchesAssignee(c.nguoiDuocGiao, currentUser) && c.trangThai !== 'Đã hoàn thành'
     ).length;
-    return { total, completed, pending, issues, myPending };
-  }, [dailyAreaChecks, currentUser]);
+    const todayCount = dailyAreaChecks.filter((c) => {
+      const scheduled = getScheduledDatesForAreaCheck(c);
+      return scheduled.includes(todayYmd) || c.ngayKiemTra === todayYmd;
+    }).length;
+    return { total, completed, pending, issues, myPending, todayCount };
+  }, [dailyAreaChecks, currentUser, todayYmd]);
 
   const areaLatestSummary = useMemo(() => {
     return AREAS.map((area) => {
@@ -350,22 +358,38 @@ export const MorningChecksTab: React.FC = () => {
       .filter((item) => {
         if (selectedArea !== 'Tất cả' && item.khuVuc !== selectedArea) return false;
         if (filterStatus !== 'Tất cả' && item.trangThai !== filterStatus) return false;
+        const scheduled = getScheduledDatesForAreaCheck(item);
         if (filterDate) {
-          const scheduled = getScheduledDatesForAreaCheck(item);
           if (!scheduled.includes(filterDate) && item.ngayKiemTra !== filterDate) return false;
         }
         if (onlyMyChecks && !matchesAssignee(item.nguoiDuocGiao, currentUser)) return false;
         if (q) {
           const dailyNotes = (item.baoCaoTheoNgay || [])
-            .map((r) => `${r.ngay} ${r.baoCaoThucTe} ${r.nguoiBaoCao || ''}`)
+            .map((r) => `${r.ngay} ${formatDateVN(r.ngay)} ${r.baoCaoThucTe} ${r.nguoiBaoCao || ''}`)
             .join(' ');
+          const dateTokens = [
+            item.ngayKiemTra,
+            formatDateVN(item.ngayKiemTra),
+            item.ngayKetThuc || '',
+            item.ngayKetThuc ? formatDateVN(item.ngayKetThuc) : '',
+            ...scheduled.flatMap((d) => [d, formatDateVN(d)]),
+          ].join(' ');
           const hay =
-            `${item.khuVuc} ${item.tieuDe} ${item.moTaCongViec} ${item.nguoiDuocGiao} ${item.baoCaoThucTe || ''} ${item.nguoiBaoCao || ''} ${dailyNotes}`.toLowerCase();
+            `${item.khuVuc} ${item.tieuDe} ${item.moTaCongViec} ${item.nguoiDuocGiao} ${item.baoCaoThucTe || ''} ${item.nguoiBaoCao || ''} ${dateTokens} ${dailyNotes}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
       })
       .sort((a, b) => {
+        const aHasToday =
+          getScheduledDatesForAreaCheck(a).includes(todayYmd) || a.ngayKiemTra === todayYmd ? 1 : 0;
+        const bHasToday =
+          getScheduledDatesForAreaCheck(b).includes(todayYmd) || b.ngayKiemTra === todayYmd ? 1 : 0;
+        if (aHasToday !== bHasToday) return bHasToday - aHasToday;
+        const endCmp = (b.ngayKetThuc || b.ngayKiemTra || '').localeCompare(
+          a.ngayKetThuc || a.ngayKiemTra || ''
+        );
+        if (endCmp !== 0) return endCmp;
         const d = (b.ngayKiemTra || '').localeCompare(a.ngayKiemTra || '');
         if (d !== 0) return d;
         return AREAS.indexOf(a.khuVuc) - AREAS.indexOf(b.khuVuc);
@@ -378,6 +402,7 @@ export const MorningChecksTab: React.FC = () => {
     onlyMyChecks,
     searchTerm,
     currentUser,
+    todayYmd,
   ]);
 
   // Template Modal Handlers
@@ -502,6 +527,8 @@ export const MorningChecksTab: React.FC = () => {
         ? formEndDate >= formStartDate
           ? formEndDate
           : formStartDate
+        : editingCheck?.ngayKetThuc
+        ? formStartDate
         : undefined;
     const effectiveWeekdays =
       formScheduleMode === 'range' ? [...formWeekdays] : undefined;
@@ -983,7 +1010,23 @@ export const MorningChecksTab: React.FC = () => {
             ))}
           </select>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setFilterDate((prev) => (prev === todayYmd ? '' : todayYmd))}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border transition ${
+                filterDate === todayYmd
+                  ? 'bg-emerald-600 text-white border-emerald-400/60 shadow'
+                  : 'bg-slate-800 hover:bg-slate-700 text-emerald-300 border-slate-700'
+              }`}
+              title={`Lọc các lịch giao việc có ngày hôm nay (${formatDateVN(todayYmd)})`}
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              <span>Hôm nay ({formatShortDate(todayYmd)})</span>
+              <span className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-[10px] tabular-nums">
+                {stats.todayCount}
+              </span>
+            </button>
             <input
               type="date"
               value={filterDate}
@@ -1640,7 +1683,13 @@ export const MorningChecksTab: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setFormScheduleMode('single')}
+                      onClick={() => {
+                        setFormScheduleMode('single');
+                        if (!editingCheck) {
+                          setFormStartDate(todayYmd);
+                          setFormEndDate(todayYmd);
+                        }
+                      }}
                       className={`px-2.5 py-1 rounded-lg font-bold transition ${
                         formScheduleMode === 'single'
                           ? 'bg-cyan-600 text-white'
@@ -1652,6 +1701,17 @@ export const MorningChecksTab: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFormScheduleMode('single');
+                        setFormStartDate(todayYmd);
+                        setFormEndDate(todayYmd);
+                      }}
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 text-[11px] font-semibold"
+                    >
+                      Hôm nay ({formatShortDate(todayYmd)})
+                    </button>
                     <button
                       type="button"
                       onClick={() =>
@@ -1855,7 +1915,11 @@ export const MorningChecksTab: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setBatchScheduleMode('single')}
+                      onClick={() => {
+                        setBatchScheduleMode('single');
+                        setBatchStartDate(todayYmd);
+                        setBatchEndDate(todayYmd);
+                      }}
                       className={`px-2.5 py-1 rounded-lg font-bold transition ${
                         batchScheduleMode === 'single'
                           ? 'bg-emerald-600 text-white'
@@ -1866,6 +1930,17 @@ export const MorningChecksTab: React.FC = () => {
                     </button>
                   </div>
                   <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBatchScheduleMode('single');
+                        setBatchStartDate(todayYmd);
+                        setBatchEndDate(todayYmd);
+                      }}
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 text-[11px] font-semibold"
+                    >
+                      Hôm nay ({formatShortDate(todayYmd)})
+                    </button>
                     <button
                       type="button"
                       onClick={() =>

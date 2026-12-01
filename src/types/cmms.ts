@@ -722,6 +722,59 @@ export interface PurchaseRequest {
 // Báo cáo tháng gửi Ban Giám Đốc (Executive Monthly Board Report)
 export type MonthlyBoardReportStatus = 'Bản nháp' | 'Đã duyệt nội bộ' | 'Đã gửi BGĐ';
 
+export type MonthlyReportPreset =
+  | 'fm_standard'
+  | 'executive_summary'
+  | 'technical_no_cost'
+  | 'custom';
+
+export interface MonthlyReportSectionFlags {
+  showKpiSummary: boolean;
+  showCharts: boolean;
+  showEnergyWaterTable: boolean;
+  showInfrastructureHealth: boolean;
+  showMaintenanceTickets: boolean;
+  showSafetyCompliance: boolean;
+  showProjects: boolean;
+  showInventoryPurchases: boolean;
+  showExecutiveCommentary: boolean;
+  showSignatureBlock: boolean;
+}
+
+export type InfrastructureSystemStatus = 'Ổn định' | 'Cần theo dõi' | 'Cảnh báo';
+
+export interface InfrastructureSystemAssessment {
+  systemKey: string;
+  systemName: string;
+  status: InfrastructureSystemStatus;
+  availabilityNote: string;
+  actionNote: string;
+}
+
+export interface MonthlyReportHseSummary {
+  accidentCount: number;
+  nearMissCount: number;
+  envComplianceOk: boolean;
+  fireSafetyNote: string;
+}
+
+export interface MonthlyBoardReportConfig {
+  preset: MonthlyReportPreset;
+  companyName: string;
+  departmentName: string;
+  documentCode: string;
+  recipientTitle: string;
+  reviewerTitle: string;
+  approverTitle: string;
+  includeFinancials: boolean;
+  targets: {
+    availabilityPct: number;
+    pmCompletionPct: number;
+    solarRatioPct: number;
+  };
+  sections: MonthlyReportSectionFlags;
+}
+
 export interface MonthlyBoardReportRecord {
   month: string; // YYYY-MM
   reportTitle: string;
@@ -733,6 +786,11 @@ export interface MonthlyBoardReportRecord {
   risksAndIssues: string;
   nextMonthPlan: string;
   directorFeedback?: string;
+  customNotesTitle?: string;
+  customNotesContent?: string;
+  reportConfig?: MonthlyBoardReportConfig;
+  infrastructureSystems?: InfrastructureSystemAssessment[];
+  hseSummary?: MonthlyReportHseSummary;
   status: MonthlyBoardReportStatus;
   updatedAt: string;
   sentAt?: string;
@@ -744,6 +802,7 @@ export interface MonthlyBoardReportRecord {
 export interface MonthlyBoardReportsStore {
   defaultBoardRecipients: string;
   defaultCcRecipients: string;
+  defaultReportConfig?: MonthlyBoardReportConfig;
   reportsByMonth: Record<string, MonthlyBoardReportRecord>;
 }
 

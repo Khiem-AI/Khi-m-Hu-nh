@@ -338,7 +338,11 @@ interface CMMSContextType {
   // Monthly Executive Board Reports ("Báo Cáo Tháng")
   saveMonthlyBoardReport: (
     record: MonthlyBoardReportRecord,
-    defaults?: { defaultBoardRecipients?: string; defaultCcRecipients?: string }
+    defaults?: {
+      defaultBoardRecipients?: string;
+      defaultCcRecipients?: string;
+      defaultReportConfig?: MonthlyBoardReportsStore['defaultReportConfig'];
+    }
   ) => void;
   deleteMonthlyBoardReport: (month: string) => void;
 
@@ -814,6 +818,10 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return {
       defaultBoardRecipients: typeof saved.defaultBoardRecipients === 'string' ? saved.defaultBoardRecipients : '',
       defaultCcRecipients: typeof saved.defaultCcRecipients === 'string' ? saved.defaultCcRecipients : '',
+      defaultReportConfig:
+        saved.defaultReportConfig && typeof saved.defaultReportConfig === 'object'
+          ? saved.defaultReportConfig
+          : undefined,
       reportsByMonth:
         saved.reportsByMonth && typeof saved.reportsByMonth === 'object' ? saved.reportsByMonth : {},
     };
@@ -938,6 +946,88 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }> | null>(null);
   const lastAutoRefreshAtRef = useRef<number>(0);
   const lastAutoRefreshTabRef = useRef<string>('');
+  const dailyAreaChecksRef = useRef<DailyAreaCheck[]>(dailyAreaChecks);
+  const recentLocalDailyCheckMutationsRef = useRef<
+    Map<string, { item: DailyAreaCheck | null; ts: number }>
+  >(new Map());
+  const inFlightPendingOpsCountRef = useRef<number>(0);
+  const deferredSsePullTimerRef = useRef<number | null>(null);
+
+  const LOCAL_DAILY_CHECK_GUARD_MS = 20_000;
+
+  const mergeDayReportsArrays = (
+    existingReports?: DailyAreaDayReport[],
+    incomingReports?: DailyAreaDayReport[]
+  ): DailyAreaDayReport[] | undefined => {
+    const a = Array.isArray(existingReports) ? existingReports : [];
+    const b = Array.isArray(incomingReports) ? incomingReports : [];
+    if (a.length === 0 && b.length === 0) return incomingReports ?? existingReports;
+    const byDay = new Map<string, DailyAreaDayReport>();
+    for (const r of a) {
+      if (r?.ngay) byDay.set(r.ngay, r);
+    }
+    for (const r of b) {
+      if (!r?.ngay) continue;
+      const prev = byDay.get(r.ngay);
+      if (!prev) {
+        byDay.set(r.ngay, r);
+      } else {
+        const prevTime = prev.thoiGianBaoCao || '';
+        const nextTime = r.thoiGianBaoCao || '';
+        const prevText = (prev.baoCaoThucTe || '').trim();
+        const nextText = (r.baoCaoThucTe || '').trim();
+        if (
+          nextTime > prevTime ||
+          (nextTime === prevTime &&
+            (nextText.length >= prevText.length || r.trangThai === 'Đã hoàn thành'))
+        ) {
+          byDay.set(r.ngay, { ...prev, ...r });
+        }
+      }
+    }
+    return Array.from(byDay.values()).sort((x, y) => x.ngay.localeCompare(y.ngay));
+  };
+
+  const mergeDailyAreaChecksWithLocalGuards = (incoming: DailyAreaCheck[]): DailyAreaCheck[] => {
+    const now = Date.now();
+    // Prune expired local mutation guards
+    for (const [id, entry] of recentLocalDailyCheckMutationsRef.current.entries()) {
+      if (now - entry.ts > LOCAL_DAILY_CHECK_GUARD_MS) {
+        recentLocalDailyCheckMutationsRef.current.delete(id);
+      }
+    }
+
+    const byId = new Map<string, DailyAreaCheck>();
+    for (const item of incoming) {
+      if (!item || !item.id) continue;
+      byId.set(item.id, item);
+    }
+
+    for (const [id, entry] of recentLocalDailyCheckMutationsRef.current.entries()) {
+      if (entry.item === null) {
+        byId.delete(id);
+      } else {
+        const remote = byId.get(id);
+        if (!remote) {
+          byId.set(id, entry.item);
+        } else {
+          byId.set(id, {
+            ...remote,
+            ...entry.item,
+            baoCaoTheoNgay: mergeDayReportsArrays(remote.baoCaoTheoNgay, entry.item.baoCaoTheoNgay),
+          });
+        }
+      }
+    }
+
+    return Array.from(byId.values()).sort((a, b) => {
+      const endCmp = (b.ngayKetThuc || b.ngayKiemTra || '').localeCompare(
+        a.ngayKetThuc || a.ngayKiemTra || ''
+      );
+      if (endCmp !== 0) return endCmp;
+      return (b.ngayKiemTra || '').localeCompare(a.ngayKiemTra || '');
+    });
+  };
 
   const buildSyncFetchHeaders = (includeJson = true): Record<string, string> => {
     const headers: Record<string, string> = {
@@ -960,6 +1050,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     alreadySyncedToCloud = false
   ) => {
     if (!isAuthenticatedRef.current && !serverSessionTokenRef.current && !hasServerSyncSession) return;
+    inFlightPendingOpsCountRef.current += 1;
     void fetch('/api/workspace/pending-cloud-op', {
       method: 'POST',
       credentials: 'include',
@@ -996,6 +1087,9 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       })
       .catch(() => {
         // Non-fatal; full snapshot sync still runs automatically
+      })
+      .finally(() => {
+        inFlightPendingOpsCountRef.current = Math.max(0, inFlightPendingOpsCountRef.current - 1);
       });
   };
 
@@ -1027,6 +1121,10 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     serverCloudHydratedRef.current = serverCloudHydrated;
   }, [serverCloudHydrated]);
+
+  useEffect(() => {
+    dailyAreaChecksRef.current = dailyAreaChecks;
+  }, [dailyAreaChecks]);
 
   const latestSnapshotRef = useRef<WorkspaceSnapshotData>({
     equipment,
@@ -1161,6 +1259,9 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setCloudSyncError(null);
           return;
         }
+        // Any Firestore write failure (even transient network/auth error for Admin) MUST queue into
+        // server pendingCloudOps so the record is never lost on refresh or overwritten by Cloud pull.
+        queuePendingCloudOp(colName, rawId, 'upsert', sanitizedData, false);
         const msg = formatFirestoreSyncError(err);
         setCloudSyncError(msg);
         setCloudSyncStatus('error');
@@ -1510,6 +1611,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setCloudSyncError(null);
           return;
         }
+        queuePendingCloudOp(colName, rawId, 'delete', undefined, false);
         const msg = formatFirestoreSyncError(err);
         setCloudSyncError(msg);
         setCloudSyncStatus('error');
@@ -1592,7 +1694,9 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return true;
       }
       // Also recognize pre-existing browsers that already hold real updated maintenance/ticket/equipment data in localStorage
-      const hasPersistedEquip = localStorage.getItem('cmms_equipment_v1') !== null;
+      const hasPersistedEquip =
+        localStorage.getItem('cmms_equipment') !== null ||
+        localStorage.getItem('cmms_dailyAreaChecks') !== null;
       if (!hasPersistedEquip) return false;
     } catch {
       return false;
@@ -1601,6 +1705,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (snap.maintenanceHistory.length > INITIAL_MAINTENANCE_HISTORY.length) return true;
     if (snap.tickets.length > INITIAL_TICKETS.length) return true;
     if (snap.projects.length > INITIAL_PROJECTS.length) return true;
+    if (snap.dailyAreaChecks.length > INITIAL_DAILY_AREA_CHECKS.length) return true;
     if (snap.equipment.length !== INITIAL_EQUIPMENT.length) return true;
 
     const initEqDueByCode = new Map(
@@ -1751,11 +1856,9 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
     }
     if (Array.isArray(rawSnap.dailyAreaChecks)) {
-      setDailyAreaChecks(
-        [...rawSnap.dailyAreaChecks].sort((a, b) =>
-          (b.ngayKiemTra || '').localeCompare(a.ngayKiemTra || '')
-        )
-      );
+      const mergedChecks = mergeDailyAreaChecksWithLocalGuards(rawSnap.dailyAreaChecks);
+      dailyAreaChecksRef.current = mergedChecks;
+      setDailyAreaChecks(mergedChecks);
     }
     if (Array.isArray(rawSnap.purchaseRequests)) {
       setPurchaseRequests(
@@ -1816,6 +1919,10 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           typeof incomingStore.defaultCcRecipients === 'string'
             ? incomingStore.defaultCcRecipients
             : prev.defaultCcRecipients,
+        defaultReportConfig:
+          incomingStore.defaultReportConfig && typeof incomingStore.defaultReportConfig === 'object'
+            ? incomingStore.defaultReportConfig
+            : prev.defaultReportConfig,
         reportsByMonth:
           incomingStore.reportsByMonth && typeof incomingStore.reportsByMonth === 'object'
             ? incomingStore.reportsByMonth
@@ -2098,6 +2205,10 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
             typeof incomingStore.defaultCcRecipients === 'string'
               ? incomingStore.defaultCcRecipients
               : nextMonthlyBoardReports?.defaultCcRecipients || '',
+          defaultReportConfig:
+            incomingStore.defaultReportConfig && typeof incomingStore.defaultReportConfig === 'object'
+              ? incomingStore.defaultReportConfig
+              : nextMonthlyBoardReports?.defaultReportConfig,
           reportsByMonth:
             incomingStore.reportsByMonth && typeof incomingStore.reportsByMonth === 'object'
               ? incomingStore.reportsByMonth
@@ -2201,7 +2312,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       toolLogs: pulled.toolLogs.length > 0 || ready ? pulled.toolLogs : currentSnap.toolLogs,
       dailyAreaChecks:
         pulled.dailyAreaChecks.length > 0 || ready
-          ? pulled.dailyAreaChecks
+          ? mergeDailyAreaChecksWithLocalGuards(pulled.dailyAreaChecks)
           : currentSnap.dailyAreaChecks,
       purchaseRequests:
         pulled.purchaseRequests.length > 0 || ready
@@ -3234,6 +3345,10 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     typeof incomingStore.defaultCcRecipients === 'string'
                       ? incomingStore.defaultCcRecipients
                       : prev.defaultCcRecipients,
+                  defaultReportConfig:
+                    incomingStore.defaultReportConfig && typeof incomingStore.defaultReportConfig === 'object'
+                      ? incomingStore.defaultReportConfig
+                      : prev.defaultReportConfig,
                   reportsByMonth:
                     incomingStore.reportsByMonth && typeof incomingStore.reportsByMonth === 'object'
                       ? incomingStore.reportsByMonth
@@ -3536,11 +3651,9 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           (items, paths) => {
             markSynced(paths);
             if (items.length > 0 || workspaceReadyRef.current) {
-              setDailyAreaChecks(
-                [...items].sort((a, b) =>
-                  (b.ngayKiemTra || '').localeCompare(a.ngayKiemTra || '')
-                )
-              );
+              const mergedChecks = mergeDailyAreaChecksWithLocalGuards(items);
+              dailyAreaChecksRef.current = mergedChecks;
+              setDailyAreaChecks(mergedChecks);
             }
           },
           onSnapError
@@ -4033,7 +4146,19 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         }
         if (typeof msg.revision === 'number' && msg.revision > serverRevisionRef.current) {
-          void pullLatestFromServerInternal(false);
+          if (inFlightPendingOpsCountRef.current > 0) {
+            if (deferredSsePullTimerRef.current !== null) {
+              window.clearTimeout(deferredSsePullTimerRef.current);
+            }
+            deferredSsePullTimerRef.current = window.setTimeout(() => {
+              deferredSsePullTimerRef.current = null;
+              if (msg.revision && msg.revision > serverRevisionRef.current) {
+                void pullLatestFromServerInternal(false);
+              }
+            }, 450);
+          } else {
+            void pullLatestFromServerInternal(false);
+          }
         }
         if (
           typeof msg.pendingCloudCount === 'number' &&
@@ -4071,6 +4196,10 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       if (reconnectTimer !== null) {
         window.clearTimeout(reconnectTimer);
+      }
+      if (deferredSsePullTimerRef.current !== null) {
+        window.clearTimeout(deferredSsePullTimerRef.current);
+        deferredSsePullTimerRef.current = null;
       }
       es.close();
       setIsRealtimeStreamConnected(false);
@@ -4172,6 +4301,22 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     localServerPushTimerRef.current = window.setTimeout(() => {
       localServerPushTimerRef.current = null;
+      if (inFlightPendingOpsCountRef.current > 0) {
+        localServerPushTimerRef.current = window.setTimeout(() => {
+          localServerPushTimerRef.current = null;
+          if (
+            !applyingRemoteSnapshotRef.current &&
+            serverSessionTokenRef.current &&
+            (cloudUserRef.current ||
+              serverCloudHydratedRef.current ||
+              serverRevisionRef.current > 0 ||
+              hasVerifiedRealLocalData(latestSnapshotRef.current))
+          ) {
+            void pushSnapshotToServer('local');
+          }
+        }, 500);
+        return;
+      }
       if (
         !applyingRemoteSnapshotRef.current &&
         serverSessionTokenRef.current &&
@@ -5108,21 +5253,25 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (applyToPendingChecks) {
       const updatedDocs: DailyAreaCheck[] = [];
-      setDailyAreaChecks((prev) =>
-        prev.map((c) => {
-          if (c.khuVuc === area && c.trangThai !== 'Đã hoàn thành') {
-            const nextItem: DailyAreaCheck = {
-              ...c,
-              tieuDe: normalized.tieuDe,
-              moTaCongViec: normalized.moTaCongViec,
-              hanHoanThanh: normalized.hanHoanThanh,
-            };
-            updatedDocs.push(nextItem);
-            return nextItem;
-          }
-          return c;
-        })
-      );
+      const nextList = dailyAreaChecksRef.current.map((c) => {
+        if (c.khuVuc === area && c.trangThai !== 'Đã hoàn thành') {
+          const nextItem: DailyAreaCheck = {
+            ...c,
+            tieuDe: normalized.tieuDe,
+            moTaCongViec: normalized.moTaCongViec,
+            hanHoanThanh: normalized.hanHoanThanh,
+          };
+          updatedDocs.push(nextItem);
+          recentLocalDailyCheckMutationsRef.current.set(nextItem.id, {
+            item: nextItem,
+            ts: Date.now(),
+          });
+          return nextItem;
+        }
+        return c;
+      });
+      dailyAreaChecksRef.current = nextList;
+      setDailyAreaChecks(nextList);
       updatedDocs.forEach((docItem) => {
         syncDoc('daily_area_checks', docItem.id, sanitizeDailyAreaCheck(docItem));
       });
@@ -5153,7 +5302,11 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const saveMonthlyBoardReport = (
     record: MonthlyBoardReportRecord,
-    defaults?: { defaultBoardRecipients?: string; defaultCcRecipients?: string }
+    defaults?: {
+      defaultBoardRecipients?: string;
+      defaultCcRecipients?: string;
+      defaultReportConfig?: MonthlyBoardReportsStore['defaultReportConfig'];
+    }
   ) => {
     if (!canViewCosts(currentUserRef.current)) return;
     const cleanedRecord: MonthlyBoardReportRecord = {
@@ -5168,6 +5321,8 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       risksAndIssues: record.risksAndIssues.slice(0, 6000),
       nextMonthPlan: record.nextMonthPlan.slice(0, 6000),
       directorFeedback: record.directorFeedback?.slice(0, 3000) || undefined,
+      customNotesTitle: record.customNotesTitle?.trim().slice(0, 200) || undefined,
+      customNotesContent: record.customNotesContent?.slice(0, 6000) || undefined,
       updatedAt: record.updatedAt || new Date().toISOString(),
     };
 
@@ -5181,6 +5336,10 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           defaults?.defaultCcRecipients !== undefined
             ? defaults.defaultCcRecipients.trim()
             : prev.defaultCcRecipients,
+        defaultReportConfig:
+          defaults?.defaultReportConfig !== undefined
+            ? defaults.defaultReportConfig
+            : prev.defaultReportConfig,
         reportsByMonth: {
           ...prev.reportsByMonth,
           [cleanedRecord.month]: cleanedRecord,
@@ -5540,7 +5699,13 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       id: nextUniqueId('DAC'),
       nguoiPhanQuyen: checkData.nguoiPhanQuyen || currentUserRef.current.tenNhanVien,
     };
-    setDailyAreaChecks((prev) => [newCheck, ...prev]);
+    recentLocalDailyCheckMutationsRef.current.set(newCheck.id, {
+      item: newCheck,
+      ts: Date.now(),
+    });
+    const nextChecks = [newCheck, ...dailyAreaChecksRef.current.filter((c) => c.id !== newCheck.id)];
+    dailyAreaChecksRef.current = nextChecks;
+    setDailyAreaChecks(nextChecks);
     syncDoc('daily_area_checks', newCheck.id, sanitizeDailyAreaCheck(newCheck));
     const rangeLabel =
       newCheck.ngayKetThuc && newCheck.ngayKetThuc !== newCheck.ngayKiemTra
@@ -5556,17 +5721,36 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updateDailyAreaCheck = (check: DailyAreaCheck) => {
-    setDailyAreaChecks((prev) => prev.map((item) => (item.id === check.id ? check : item)));
-    syncDoc('daily_area_checks', check.id, sanitizeDailyAreaCheck(check));
+    const latestExisting = dailyAreaChecksRef.current.find((item) => item.id === check.id);
+    const mergedCheck: DailyAreaCheck = latestExisting
+      ? {
+          ...latestExisting,
+          ...check,
+          baoCaoTheoNgay: mergeDayReportsArrays(
+            latestExisting.baoCaoTheoNgay,
+            check.baoCaoTheoNgay
+          ),
+        }
+      : check;
+    recentLocalDailyCheckMutationsRef.current.set(mergedCheck.id, {
+      item: mergedCheck,
+      ts: Date.now(),
+    });
+    const nextChecks = dailyAreaChecksRef.current.some((item) => item.id === mergedCheck.id)
+      ? dailyAreaChecksRef.current.map((item) => (item.id === mergedCheck.id ? mergedCheck : item))
+      : [mergedCheck, ...dailyAreaChecksRef.current];
+    dailyAreaChecksRef.current = nextChecks;
+    setDailyAreaChecks(nextChecks);
+    syncDoc('daily_area_checks', mergedCheck.id, sanitizeDailyAreaCheck(mergedCheck));
     const rangeLabel =
-      check.ngayKetThuc && check.ngayKetThuc !== check.ngayKiemTra
-        ? `${check.ngayKiemTra} → ${check.ngayKetThuc}`
-        : check.ngayKiemTra;
+      mergedCheck.ngayKetThuc && mergedCheck.ngayKetThuc !== mergedCheck.ngayKiemTra
+        ? `${mergedCheck.ngayKiemTra} → ${mergedCheck.ngayKetThuc}`
+        : mergedCheck.ngayKiemTra;
     addAuditLog(
       'Sửa',
       'Công Việc Đầu Ngày',
-      check.khuVuc,
-      `Cập nhật công việc đầu ngày ${check.khuVuc} (${rangeLabel}): ${check.trangThai} - ${check.ketQua}`
+      mergedCheck.khuVuc,
+      `Cập nhật công việc đầu ngày ${mergedCheck.khuVuc} (${rangeLabel}): ${mergedCheck.trangThai} - ${mergedCheck.ketQua}`
     );
   };
 
@@ -5579,7 +5763,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     anhHienTruong?: string;
     anhDinhKem?: string[];
   }) => {
-    const existing = dailyAreaChecks.find((c) => c.id === params.id);
+    const existing = dailyAreaChecksRef.current.find((c) => c.id === params.id);
     if (!existing) return;
     const actor = currentUserRef.current;
     const now = new Date();
@@ -5699,7 +5883,13 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       anhHienTruong: hasExplicitPhotos ? newDayReport.anhHienTruong : existing.anhHienTruong,
       baoCaoTheoNgay: baseReports,
     };
-    setDailyAreaChecks((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    recentLocalDailyCheckMutationsRef.current.set(updated.id, {
+      item: updated,
+      ts: Date.now(),
+    });
+    const nextChecks = dailyAreaChecksRef.current.map((c) => (c.id === updated.id ? updated : c));
+    dailyAreaChecksRef.current = nextChecks;
+    setDailyAreaChecks(nextChecks);
     syncDoc('daily_area_checks', updated.id, sanitizeDailyAreaCheck(updated));
     addAuditLog(
       params.trangThai === 'Đã hoàn thành' ? 'Hoàn thành' : 'Cập nhật',
@@ -5721,8 +5911,14 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const deleteDailyAreaCheck = (id: string) => {
     if (!canDeleteRecords(currentUserRef.current)) return;
-    const target = dailyAreaChecks.find((c) => c.id === id);
-    setDailyAreaChecks((prev) => prev.filter((c) => c.id !== id));
+    const target = dailyAreaChecksRef.current.find((c) => c.id === id);
+    recentLocalDailyCheckMutationsRef.current.set(id, {
+      item: null,
+      ts: Date.now(),
+    });
+    const nextChecks = dailyAreaChecksRef.current.filter((c) => c.id !== id);
+    dailyAreaChecksRef.current = nextChecks;
+    setDailyAreaChecks(nextChecks);
     removeDocCloud('daily_area_checks', id);
     addAuditLog(
       'Xóa',
@@ -7822,6 +8018,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setMonthlyBoardReports({
           defaultBoardRecipients: data.monthlyBoardReports.defaultBoardRecipients || '',
           defaultCcRecipients: data.monthlyBoardReports.defaultCcRecipients || '',
+          defaultReportConfig: data.monthlyBoardReports.defaultReportConfig,
           reportsByMonth: data.monthlyBoardReports.reportsByMonth || {},
         });
       }
