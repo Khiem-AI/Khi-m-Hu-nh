@@ -82,6 +82,7 @@ import {
   calculateNextMaintenanceDate,
   getMaintenanceStatus,
   getTodayISODate,
+  generateMonthlyTicketCode,
   applyStockTransaction,
   calculateMeterConsumption,
   syncPlansWithHistory,
@@ -618,6 +619,8 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   });
   const [maintenanceHistory, setMaintenanceHistory] = useState<MaintenanceHistory[]>(() => loadStorage('history', INITIAL_MAINTENANCE_HISTORY));
   const [tickets, setTickets] = useState<Ticket[]>(() => loadStorage('tickets', INITIAL_TICKETS));
+  const ticketsRef = useRef<Ticket[]>(tickets);
+  ticketsRef.current = tickets;
   const [spareParts, setSpareParts] = useState<SparePart[]>(() => loadStorage('spareParts', INITIAL_SPARE_PARTS));
   const [stockTransactions, setStockTransactions] = useState<StockTransaction[]>(() => loadStorage('stockTransactions', INITIAL_STOCK_TRANSACTIONS));
   const [power10Days, setPower10Days] = useState<Power10Days[]>(() => loadStorage('power10Days', INITIAL_POWER_10DAYS));
@@ -4743,10 +4746,12 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       thoiGianHoanThanh: isCompleted
         ? ticketData.thoiGianHoanThanh || formatNowDateTime()
         : ticketData.thoiGianHoanThanh,
-      maTicket: nextUniqueId('TK'),
+      maTicket: generateMonthlyTicketCode(ticketsRef.current, today),
       ngayTao: today,
     };
-    setTickets((prev) => [newTicket, ...prev]);
+    const nextTickets = [newTicket, ...ticketsRef.current];
+    ticketsRef.current = nextTickets;
+    setTickets(nextTickets);
     syncDoc('tickets', newTicket.maTicket, sanitizeTicket(newTicket));
     addAuditLog('Thêm', 'Tickets', newTicket.maTicket, `Tạo ticket mới: ${newTicket.tieuDe} (Ưu tiên: ${newTicket.mucDoUuTien})`);
 

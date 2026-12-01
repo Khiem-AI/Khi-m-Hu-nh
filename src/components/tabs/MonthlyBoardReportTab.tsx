@@ -139,6 +139,12 @@ function formatCompactMillions(vnd: number): string {
   return `${Math.round(vnd).toLocaleString('vi-VN')} đ`;
 }
 
+const ROMAN_NUMERALS = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
+
+function toRomanNumeral(num: number): string {
+  return ROMAN_NUMERALS[num - 1] || String(num);
+}
+
 function escapeHtml(text: string): string {
   return String(text || '')
     .replace(/&/g, '&amp;')
@@ -929,22 +935,23 @@ export const MonthlyBoardReportTab: React.FC = () => {
     [reportConfig.preset]
   );
 
-  // Dynamic sequential section numbering so toggled-off sections never leave gaps
+  // Dynamic sequential Roman section numbering so toggled-off sections never leave gaps
   const sectionNumbers = useMemo(() => {
     let idx = 0;
     const s = reportConfig.sections;
+    const showMaintSafety = s.showMaintenanceTickets || s.showSafetyCompliance;
+    const showProjInv = s.showProjects || s.showInventoryPurchases;
     return {
+      kpiScorecard: s.showKpiSummary ? ++idx : 0,
       infraHealth: s.showInfrastructureHealth ? ++idx : 0,
-      energyChart: s.showCharts ? ++idx : 0,
-      opexChart: s.showCharts && reportConfig.includeFinancials ? ++idx : 0,
+      charts: s.showCharts ? ++idx : 0,
       energyTable: s.showEnergyWaterTable ? ++idx : 0,
-      maintenance: s.showMaintenanceTickets ? ++idx : 0,
-      safety: s.showSafetyCompliance ? ++idx : 0,
-      projects: s.showProjects ? ++idx : 0,
-      inventory: s.showInventoryPurchases ? ++idx : 0,
+      maintSafety: showMaintSafety ? ++idx : 0,
+      projectsInv: showProjInv ? ++idx : 0,
       commentary: s.showExecutiveCommentary ? ++idx : 0,
+      signature: s.showSignatureBlock ? ++idx : 0,
     };
-  }, [reportConfig.sections, reportConfig.includeFinancials]);
+  }, [reportConfig.sections]);
 
   // Build formal Board Email body (respects reportConfig toggles & includeFinancials)
   const buildBoardEmailPayload = () => {
@@ -1103,198 +1110,438 @@ export const MonthlyBoardReportTab: React.FC = () => {
     );
   };
 
-  // Download standalone executive HTML A4 document (fully synchronized with reportConfig)
+  // Download standalone executive HTML A4 document (boardroom layout + offline inline SVG chart)
   const handleDownloadHtmlReport = () => {
     const m = currentMetrics;
+    const p = previousMetrics;
     const s = reportConfig.sections;
     const showMoney = reportConfig.includeFinancials;
-    const prodPct = m.totalZoneKwh > 0 ? ((m.prodKwh / m.totalZoneKwh) * 100).toFixed(1) : '0.0';
-    const utilPct = m.totalZoneKwh > 0 ? ((m.utilKwh / m.totalZoneKwh) * 100).toFixed(1) : '0.0';
-    const offPct = m.totalZoneKwh > 0 ? ((m.officeKwh / m.totalZoneKwh) * 100).toFixed(1) : '0.0';
+    const docCode = reportConfig.documentCode || buildDocumentCode(selectedMonth);
+    const issuedDateVN = new Date().toLocaleDateString('vi-VN');
+    const eDelta = computeDeltaPct(m.totalEnergyKwh, p.totalEnergyKwh);
+    const wDelta = computeDeltaPct(m.waterM3, p.waterM3);
+    const oDelta = computeDeltaPct(m.totalOpexVND, p.totalOpexVND);
+    const maintDelta = computeDeltaPct(m.maintenanceCostVND, p.maintenanceCostVND);
+
+    const fmtDelta = (val: number | null, invertGood = true) => {
+      if (val === null) return '<span class="muted">—</span>';
+      const isGood = invertGood ? val <= 0 : val >= 0;
+      const cls = isGood ? 'tone-good' : 'tone-bad';
+      return `<span class="${cls}">${val >= 0 ? '+' : ''}${val.toFixed(1)}%</span>`;
+    };
 
     const nl2br = (text: string) =>
       escapeHtml(text || '—')
         .split('\n')
-        .map((line) => `<p style="margin:0 0 6px 0;">${line}</p>`)
+        .filter((line, idx, arr) => line.trim() !== '' || (idx > 0 && idx < arr.length - 1))
+        .map((line) => `<p>${line || '&nbsp;'}</p>`)
         .join('');
 
     let htmlSecIdx = 0;
-    const nextSecTitle = (t: string) => `${++htmlSecIdx}. ${t}`;
+    const nextSecHeading = (title: string, subtitle?: string) => {
+      const roman = toRomanNumeral(++htmlSecIdx);
+      return `<div class="sec-head"><div class="sec-kicker">PHẦN ${roman}</div><div class="sec-title-row"><h2>${title}</h2>${
+        subtitle ? `<span class="sec-sub">${subtitle}</span>` : ''
+      }</div></div>`;
+    };
+
+    const availAttain = Math.min(100, Math.max(0, plantSnapshot.availabilityPct));
+    const pmAttain = Math.min(100, Math.max(0, pmCompletionPct));
+    const solarAttain = Math.min(100, Math.max(0, (m.solarRatioPct / Math.max(1, reportConfig.targets.solarRatioPct)) * 100));
+
+    // Inline SVG 6-Month Energy Stacked Bar Chart (works 100% offline in exported HTML)
+    const buildSvgEnergyChart = () => {
+      const maxTotal = Math.max(
+        1,
+        ...sixMonthEnergyTrend.map((d) => (d.Utility || 0) + (d.Production || 0) + (d.Office || 0))
+      );
+      const chartW = 540;
+      const chartH = 190;
+      const padL = 46;
+      const padR = 14;
+      const padT = 16;
+      const padB = 30;
+      const plotW = chartW - padL - padR;
+      const plotH = chartH - padT - padB;
+      const step = plotW / Math.max(1, sixMonthEnergyTrend.length);
+      const barW = Math.min(34, step * 0.52);
+
+      const gridLines = [0, 0.25, 0.5, 0.75, 1]
+        .map((ratio) => {
+          const y = padT + plotH * (1 - ratio);
+          const val = Math.round((maxTotal * ratio) / 1000);
+          return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${chartW - padR}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-dasharray="3,3" />
+            <text x="${padL - 8}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#64748b" font-family="ui-monospace,monospace">${val}k</text>`;
+        })
+        .join('');
+
+      const bars = sixMonthEnergyTrend
+        .map((d, i) => {
+          const x = padL + i * step + (step - barW) / 2;
+          const uH = ((d.Utility || 0) / maxTotal) * plotH;
+          const pH = ((d.Production || 0) / maxTotal) * plotH;
+          const oH = ((d.Office || 0) / maxTotal) * plotH;
+          const yU = padT + plotH - uH;
+          const yP = yU - pH;
+          const yO = yP - oH;
+          const totalK = Math.round(((d.Utility || 0) + (d.Production || 0) + (d.Office || 0)) / 1000);
+          return `
+            <rect x="${x.toFixed(1)}" y="${yU.toFixed(1)}" width="${barW.toFixed(1)}" height="${uH.toFixed(1)}" fill="#0284c7" />
+            <rect x="${x.toFixed(1)}" y="${yP.toFixed(1)}" width="${barW.toFixed(1)}" height="${pH.toFixed(1)}" fill="#1e3a8a" />
+            <rect x="${x.toFixed(1)}" y="${yO.toFixed(1)}" width="${barW.toFixed(1)}" height="${oH.toFixed(1)}" fill="#64748b" />
+            <text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(10, yO - 4).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="700" fill="#0f172a" font-family="ui-monospace,monospace">${totalK}k</text>
+            <text x="${(x + barW / 2).toFixed(1)}" y="${chartH - 10}" text-anchor="middle" font-size="10" fill="#475569" font-family="ui-monospace,monospace">${escapeHtml(d.label)}</text>
+          `;
+        })
+        .join('');
+
+      return `<svg viewBox="0 0 ${chartW} ${chartH}" style="width:100%;height:auto;display:block;">
+        ${gridLines}
+        <line x1="${padL}" y1="${padT + plotH}" x2="${chartW - padR}" y2="${padT + plotH}" stroke="#94a3b8" />
+        ${bars}
+      </svg>
+      <div class="legend-row">
+        <span><i style="background:#1e3a8a;"></i>Production</span>
+        <span><i style="background:#0284c7;"></i>Utility</span>
+        <span><i style="background:#64748b;"></i>Office</span>
+      </div>`;
+    };
 
     const kpiHtml = s.showKpiSummary
-      ? `<div class="kpi-grid" style="grid-template-columns:repeat(${showMoney ? 4 : 3}, 1fr);">
-      <div class="kpi">
-        <div class="kpi-label">Độ Sẵn Sàng Thiết Bị (MT ≥ ${reportConfig.targets.availabilityPct}%)</div>
-        <div class="kpi-val">${plantSnapshot.availabilityPct.toFixed(1)}%</div>
-        <div class="kpi-sub">${plantSnapshot.activeEquipment}/${plantSnapshot.totalEquipment} thiết bị hoạt động · ${plantSnapshot.availabilityPct >= reportConfig.targets.availabilityPct ? 'Đạt mục tiêu' : 'Cần cải thiện'}</div>
+      ? `<section class="section avoid-break">
+      ${nextSecHeading('Bảng Điểm Điều Hành &amp; Tổng Hợp KPI Tháng', `Đối chiếu ${escapeHtml(formatMonthLabelVN(prevMonth))}`)}
+      <div class="kpi-strip" style="grid-template-columns:repeat(${showMoney ? 5 : 4}, 1fr);">
+        <div class="kpi-cell">
+          <div class="kpi-label">ĐỘ SẴN SÀNG THIẾT BỊ</div>
+          <div class="kpi-val">${plantSnapshot.availabilityPct.toFixed(1)}%</div>
+          <div class="bar-track"><div class="bar-fill ${plantSnapshot.availabilityPct >= reportConfig.targets.availabilityPct ? 'fill-good' : 'fill-warn'}" style="width:${availAttain.toFixed(0)}%;"></div></div>
+          <div class="kpi-meta">${plantSnapshot.activeEquipment}/${plantSnapshot.totalEquipment} TB ổn định · MT ≥${reportConfig.targets.availabilityPct}%</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">HOÀN THÀNH PM</div>
+          <div class="kpi-val">${pmCompletionPct.toFixed(1)}%</div>
+          <div class="bar-track"><div class="bar-fill ${pmCompletionPct >= reportConfig.targets.pmCompletionPct ? 'fill-good' : 'fill-warn'}" style="width:${pmAttain.toFixed(0)}%;"></div></div>
+          <div class="kpi-meta">${m.plannedCount} PM · ${m.repairCount} sửa chữa · ${m.downtimeHours.toFixed(1)}h dừng</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">TỔNG ĐIỆN NĂNG</div>
+          <div class="kpi-val">${Math.round(m.totalEnergyKwh).toLocaleString('vi-VN')}<small> kWh</small></div>
+          <div class="bar-track"><div class="bar-fill fill-brand" style="width:${solarAttain.toFixed(0)}%;"></div></div>
+          <div class="kpi-meta">Solar ${m.solarRatioPct.toFixed(1)}% · ${fmtDelta(eDelta, true)} MoM</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kpi-label">NƯỚC &amp; XỬ LÝ THẢI</div>
+          <div class="kpi-val">${m.waterM3.toLocaleString('vi-VN')}<small> m³</small></div>
+          <div class="kpi-meta" style="margin-top:10px;">${showMoney ? escapeHtml(formatCompactMillions(m.totalWaterCost)) : 'Cấp nước &amp; XLNT'} · ${fmtDelta(wDelta, true)} MoM</div>
+        </div>
+        ${
+          showMoney
+            ? `<div class="kpi-cell">
+          <div class="kpi-label">TỔNG OPEX THÁNG</div>
+          <div class="kpi-val tone-brand">${escapeHtml(formatCompactMillions(m.totalOpexVND))}</div>
+          <div class="kpi-meta" style="margin-top:10px;">~$${Math.round(m.totalOpexUSD).toLocaleString('en-US')} · ${fmtDelta(oDelta, true)} MoM</div>
+        </div>`
+            : ''
+        }
       </div>
-      <div class="kpi">
-        <div class="kpi-label">Bảo Trì PM &amp; Sự Cố (MT ≥ ${reportConfig.targets.pmCompletionPct}%)</div>
-        <div class="kpi-val">${pmCompletionPct.toFixed(1)}% PM</div>
-        <div class="kpi-sub">Định kỳ: ${m.plannedCount} · Sửa chữa: ${m.repairCount} · Dừng máy: ${m.downtimeHours.toFixed(1)}h</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Tổng Điện Năng (EVN + Solar)</div>
-        <div class="kpi-val">${Math.round(m.totalEnergyKwh).toLocaleString('vi-VN')} kWh</div>
-        <div class="kpi-sub">Solar: ${m.solarRatioPct.toFixed(1)}% (MT ≥ ${reportConfig.targets.solarRatioPct}%)${showMoney ? ` · Tiết kiệm: ${escapeHtml(formatVND(m.solarDiscountAmount))}` : ''}</div>
-      </div>
-      ${
-        showMoney
-          ? `<div class="kpi">
-        <div class="kpi-label">Tổng OPEX Hạ Tầng Tháng</div>
-        <div class="kpi-val">${escapeHtml(formatCompactMillions(m.totalOpexVND))}</div>
-        <div class="kpi-sub">${escapeHtml(formatVND(m.totalOpexVND))} (~$${Math.round(m.totalOpexUSD).toLocaleString('en-US')})</div>
-      </div>`
-          : ''
-      }
-    </div>`
+
+      <table class="compact-table" style="margin-top:14px;">
+        <thead>
+          <tr>
+            <th style="width:34%;">Chỉ Tiêu Quản Trị Trọng Yếu</th>
+            <th class="num" style="width:18%;">${escapeHtml(formatMonthLabelVN(selectedMonth))}</th>
+            <th class="num" style="width:18%;">${escapeHtml(formatMonthLabelVN(prevMonth))}</th>
+            <th class="num" style="width:13%;">Biến Động</th>
+            <th style="width:17%;">Mục Tiêu / Đánh Giá</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Độ sẵn sàng hệ thống thiết bị</strong></td>
+            <td class="num"><strong>${plantSnapshot.availabilityPct.toFixed(1)}%</strong></td>
+            <td class="num muted">Chuẩn ≥ ${reportConfig.targets.availabilityPct}%</td>
+            <td class="num muted">—</td>
+            <td><strong class="${plantSnapshot.availabilityPct >= reportConfig.targets.availabilityPct ? 'tone-good' : 'tone-warn'}">${plantSnapshot.availabilityPct >= reportConfig.targets.availabilityPct ? 'Đạt mục tiêu' : 'Cần cải thiện'}</strong></td>
+          </tr>
+          <tr>
+            <td><strong>Bảo trì định kỳ (PM) &amp; Sự cố dừng máy</strong></td>
+            <td class="num"><strong>${m.plannedCount} PM / ${m.downtimeHours.toFixed(1)}h</strong></td>
+            <td class="num">${p.plannedCount} PM / ${p.downtimeHours.toFixed(1)}h</td>
+            <td class="num">${fmtDelta(computeDeltaPct(m.downtimeHours, p.downtimeHours), true)}</td>
+            <td><strong class="${pmCompletionPct >= reportConfig.targets.pmCompletionPct ? 'tone-good' : 'tone-warn'}">PM ${pmCompletionPct.toFixed(1)}%</strong></td>
+          </tr>
+          <tr>
+            <td><strong>Tổng điện năng (EVN + Solar)</strong></td>
+            <td class="num"><strong>${Math.round(m.totalEnergyKwh).toLocaleString('vi-VN')} kWh</strong></td>
+            <td class="num">${Math.round(p.totalEnergyKwh).toLocaleString('vi-VN')} kWh</td>
+            <td class="num">${fmtDelta(eDelta, true)}</td>
+            <td>Solar ${m.solarRatioPct.toFixed(1)}% (MT ≥${reportConfig.targets.solarRatioPct}%)</td>
+          </tr>
+          <tr>
+            <td><strong>Sản lượng nước tiêu thụ &amp; xử lý thải</strong></td>
+            <td class="num"><strong>${m.waterM3.toLocaleString('vi-VN')} m³</strong></td>
+            <td class="num">${p.waterM3.toLocaleString('vi-VN')} m³</td>
+            <td class="num">${fmtDelta(wDelta, true)}</td>
+            <td>${showMoney ? escapeHtml(formatVND(m.totalWaterCost)) : 'Cấp nước &amp; XLNT'}</td>
+          </tr>
+          ${
+            showMoney
+              ? `<tr>
+            <td><strong>Chi phí bảo trì, sửa chữa &amp; vật tư</strong></td>
+            <td class="num"><strong>${escapeHtml(formatVND(m.maintenanceCostVND))}</strong></td>
+            <td class="num">${escapeHtml(formatVND(p.maintenanceCostVND))}</td>
+            <td class="num">${fmtDelta(maintDelta, true)}</td>
+            <td>${m.monthCosts.length} chứng từ</td>
+          </tr>
+          <tr class="total-row">
+            <td><strong>Tổng Chi Phí Vận Hành (OPEX)</strong></td>
+            <td class="num"><strong>${escapeHtml(formatVND(m.totalOpexVND))}</strong></td>
+            <td class="num">${escapeHtml(formatVND(p.totalOpexVND))}</td>
+            <td class="num">${fmtDelta(oDelta, true)}</td>
+            <td>Tiết kiệm Solar: ${escapeHtml(formatCompactMillions(m.solarDiscountAmount))}</td>
+          </tr>`
+              : ''
+          }
+        </tbody>
+      </table>
+    </section>`
       : '';
 
     const infraHtml = s.showInfrastructureHealth
-      ? `<h2>${nextSecTitle('Tình Trạng 6 Hệ Thống Cơ Sở Hạ Tầng Trọng Yếu')}</h2>
-    <table>
-      <thead>
-        <tr>
-          <th style="width:28%;">Hệ Thống Hạ Tầng</th>
-          <th style="width:13%;">Đánh Giá</th>
-          <th style="width:29%;">Tình Trạng Vận Hành / Độ Sẵn Sàng</th>
-          <th style="width:30%;">Hành Động &amp; Khuyến Nghị</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${infrastructureSystems
-          .map((sys) => {
-            const color =
-              sys.status === 'Cảnh báo'
-                ? '#dc2626'
-                : sys.status === 'Cần theo dõi'
-                ? '#d97706'
-                : '#059669';
-            return `<tr>
-              <td><strong>${escapeHtml(sys.systemName)}</strong></td>
-              <td style="font-weight:700;color:${color};">${escapeHtml(sys.status)}</td>
-              <td>${escapeHtml(sys.availabilityNote)}</td>
-              <td>${escapeHtml(sys.actionNote)}</td>
-            </tr>`;
-          })
-          .join('')}
-      </tbody>
-    </table>`
+      ? `<section class="section avoid-break">
+      ${nextSecHeading('Ma Trận Tình Trạng 6 Hệ Thống Cơ Sở Hạ Tầng Trọng Yếu', 'Đánh giá kỹ thuật định kỳ')}
+      <table>
+        <thead>
+          <tr>
+            <th style="width:28%;">Hệ Thống Hạ Tầng Nhà Máy</th>
+            <th style="width:14%;">Đánh Giá</th>
+            <th style="width:29%;">Tình Trạng Vận Hành / Độ Sẵn Sàng</th>
+            <th style="width:29%;">Hành Động &amp; Khuyến Nghị</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${infrastructureSystems
+            .map((sys) => {
+              const cls =
+                sys.status === 'Cảnh báo'
+                  ? 'tone-bad'
+                  : sys.status === 'Cần theo dõi'
+                  ? 'tone-warn'
+                  : 'tone-good';
+              return `<tr>
+                <td><strong>${escapeHtml(sys.systemName)}</strong></td>
+                <td class="${cls}" style="font-weight:700;">● ${escapeHtml(sys.status)}</td>
+                <td>${escapeHtml(sys.availabilityNote)}</td>
+                <td>${escapeHtml(sys.actionNote)}</td>
+              </tr>`;
+            })
+            .join('')}
+        </tbody>
+      </table>
+    </section>`
+      : '';
+
+    const chartsHtml = s.showCharts
+      ? `<section class="section avoid-break">
+      ${nextSecHeading('Biểu Đồ Xu Hướng Năng Lượng 6 Tháng Gần Nhất', `${escapeHtml(sixMonthEnergyTrend[0]?.label || '')} — ${escapeHtml(sixMonthEnergyTrend[sixMonthEnergyTrend.length - 1]?.label || '')}`)}
+      <div class="chart-box">
+        ${buildSvgEnergyChart()}
+      </div>
+    </section>`
       : '';
 
     const energyTableHtml = s.showEnergyWaterTable
-      ? `<h2>${nextSecTitle('Cơ Cấu Năng Lượng Điện 3 Khu Vực &amp; Nước')}</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Khu Vực / Hạng Mục</th>
-          <th class="num">Sản Lượng</th>
-          <th class="num">Tỷ Trọng</th>
-          ${showMoney ? '<th class="num">Chi Phí Phân Bổ (VNĐ)</th>' : ''}
-        </tr>
-      </thead>
-      <tbody>
-        <tr><td>Khu Vực Production (Sản Xuất)</td><td class="num">${Math.round(m.prodKwh).toLocaleString('vi-VN')} kWh</td><td class="num">${prodPct}%</td>${showMoney ? `<td class="num">${escapeHtml(formatVND(m.prodKwh * m.avgCostPerKwh))}</td>` : ''}</tr>
-        <tr><td>Khu Vực Utility (Phụ Trợ)</td><td class="num">${Math.round(m.utilKwh).toLocaleString('vi-VN')} kWh</td><td class="num">${utilPct}%</td>${showMoney ? `<td class="num">${escapeHtml(formatVND(m.utilKwh * m.avgCostPerKwh))}</td>` : ''}</tr>
-        <tr><td>Khu Vực Office (Văn Phòng)</td><td class="num">${Math.round(m.officeKwh).toLocaleString('vi-VN')} kWh</td><td class="num">${offPct}%</td>${showMoney ? `<td class="num">${escapeHtml(formatVND(m.officeKwh * m.avgCostPerKwh))}</td>` : ''}</tr>
-        <tr><td><strong>Tổng Điện (EVN + Solar${showMoney ? ` giảm ${solarDiscountPct}%` : ''})</strong></td><td class="num"><strong>${Math.round(m.totalEnergyKwh).toLocaleString('vi-VN')} kWh</strong></td><td class="num"><strong>100%</strong></td>${showMoney ? `<td class="num"><strong>${escapeHtml(formatVND(m.totalElectricityCost))}</strong></td>` : ''}</tr>
-        <tr><td>Nước Sạch &amp; Xử Lý Nước Thải</td><td class="num">${m.waterM3.toLocaleString('vi-VN')} m³</td><td class="num">—</td>${showMoney ? `<td class="num">${escapeHtml(formatVND(m.totalWaterCost))}</td>` : ''}</tr>
-        ${showMoney ? `<tr><td>Chi Phí Bảo Trì, Sửa Chữa &amp; Vật Tư</td><td class="num">${m.monthCosts.length} chứng từ</td><td class="num">—</td><td class="num">${escapeHtml(formatVND(m.maintenanceCostVND))}</td></tr>` : ''}
-      </tbody>
-    </table>`
+      ? `<section class="section avoid-break">
+      ${nextSecHeading('Cơ Cấu Năng Lượng Điện 3 Khu Vực &amp; Nước', `${m.powerCycles} chu kỳ 10 ngày · ${m.totalHours.toLocaleString('vi-VN')} giờ vận hành`)}
+      <table>
+        <thead>
+          <tr>
+            <th>Khu Vực / Hạng Mục</th>
+            <th class="num">Sản Lượng</th>
+            <th class="num">Tỷ Trọng</th>
+            <th class="num">So Tháng Trước</th>
+            ${showMoney ? '<th class="num">Chi Phí Phân Bổ (VNĐ)</th>' : ''}
+          </tr>
+        </thead>
+        <tbody>
+          ${zoneRows
+            .map((row) => {
+              const d = computeDeltaPct(row.kwh, row.prevKwh);
+              return `<tr>
+                <td><strong>${escapeHtml(row.name)}</strong><div class="sub-line">${escapeHtml(row.subDesc)}</div></td>
+                <td class="num"><strong>${Math.round(row.kwh).toLocaleString('vi-VN')} kWh</strong></td>
+                <td class="num">${row.sharePct.toFixed(1)}%</td>
+                <td class="num">${fmtDelta(d, true)}</td>
+                ${showMoney ? `<td class="num"><strong>${escapeHtml(formatVND(row.cost))}</strong></td>` : ''}
+              </tr>`;
+            })
+            .join('')}
+          <tr class="total-row">
+            <td><strong>Tổng Điện Nhà Máy</strong> <span class="muted">(EVN: ${Math.round(m.totalEvnKwh).toLocaleString('vi-VN')} · Solar: ${Math.round(m.totalSolarKwh).toLocaleString('vi-VN')} kWh)</span></td>
+            <td class="num"><strong>${Math.round(m.totalEnergyKwh).toLocaleString('vi-VN')} kWh</strong></td>
+            <td class="num"><strong>100.0%</strong></td>
+            <td class="num">${fmtDelta(eDelta, true)}</td>
+            ${showMoney ? `<td class="num"><strong>${escapeHtml(formatVND(m.totalElectricityCost))}</strong></td>` : ''}
+          </tr>
+          <tr>
+            <td><strong>Nước Sạch &amp; Xử Lý Nước Thải</strong>${showMoney ? `<div class="sub-line">Nước cấp: ${escapeHtml(formatVND(m.waterVND))} · XLNT: ${escapeHtml(formatVND(m.sewageVND))}</div>` : ''}</td>
+            <td class="num"><strong>${m.waterM3.toLocaleString('vi-VN')} m³</strong></td>
+            <td class="num muted">—</td>
+            <td class="num">${fmtDelta(wDelta, true)}</td>
+            ${showMoney ? `<td class="num"><strong>${escapeHtml(formatVND(m.totalWaterCost))}</strong></td>` : ''}
+          </tr>
+        </tbody>
+      </table>
+    </section>`
       : '';
 
+    const topTicketsForExport = (m.monthTickets.length > 0 ? m.monthTickets : m.openTicketsAll).slice(0, 6);
     const maintSafetyHtml =
       s.showMaintenanceTickets || s.showSafetyCompliance
-        ? `<h2>${nextSecTitle('Hiệu Suất Bảo Trì, An Toàn HSE &amp; Kiểm Định')}</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Hạng Mục Quản Lý</th>
-          <th class="num">Kết Quả Kỳ Báo Cáo</th>
-          <th>Ghi Chú Trọng Tâm</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${
-          s.showMaintenanceTickets
-            ? `<tr><td>Bảo trì định kỳ (PM) &amp; Sửa chữa đột xuất</td><td class="num">${m.plannedCount} PM · ${m.repairCount} Sửa chữa</td><td>Tổng dừng máy: ${m.downtimeHours.toFixed(1)} giờ · Quá hạn hiện tại: ${plantSnapshot.overduePlans.length} hạng mục</td></tr>
-               <tr><td>Quản lý sự cố (Tickets)</td><td class="num">${m.monthTicketsCompleted}/${m.monthTickets.length} hoàn thành</td><td>Tổng tồn đọng đang mở toàn nhà máy: ${m.openTicketsAll.length} ticket</td></tr>`
-            : ''
-        }
-        ${
-          s.showSafetyCompliance
-            ? `<tr><td>An toàn lao động &amp; Môi trường (HSE)</td><td class="num">${hseSummary.accidentCount} TNLĐ · ${hseSummary.nearMissCount} Near-miss</td><td>Tuân thủ Môi trường/PCCC: ${hseSummary.envComplianceOk ? 'Đạt chuẩn' : 'Cần khắc phục'} — ${escapeHtml(hseSummary.fireSafetyNote || '—')}</td></tr>
-               <tr><td>Kiểm tra đầu ngày &amp; Kiểm định an toàn</td><td class="num">${m.morningCompleted}/${m.monthMorningChecks.length} lượt KTĐN</td><td>Bất thường phát hiện: ${m.morningIssues} · Hồ sơ kiểm định quá/sắp hạn: ${plantSnapshot.inspectionAlertItems.length}</td></tr>`
-            : ''
-        }
-      </tbody>
-    </table>`
+        ? `<section class="section avoid-break">
+      ${nextSecHeading('Hiệu Suất Bảo Trì, Sự Cố (Tickets) &amp; Tuân Thủ An Toàn HSE', `${m.monthTickets.length} ticket tháng · ${plantSnapshot.inspectionAlertItems.length} cảnh báo kiểm định`)}
+      <table>
+        <thead>
+          <tr>
+            <th style="width:32%;">Hạng Mục Quản Lý</th>
+            <th class="num" style="width:24%;">Kết Quả Kỳ Báo Cáo</th>
+            <th style="width:44%;">Ghi Chú Trọng Tâm</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${
+            s.showMaintenanceTickets
+              ? `<tr><td><strong>Bảo trì định kỳ (PM) &amp; Sửa chữa đột xuất</strong></td><td class="num">${m.plannedCount} PM · ${m.repairCount} Sửa chữa</td><td>Dừng máy: ${m.downtimeHours.toFixed(1)}h · Kế hoạch quá hạn hiện tại: ${plantSnapshot.overduePlans.length} hạng mục</td></tr>
+                 <tr><td><strong>Quản lý sự cố (Tickets)</strong></td><td class="num">${m.monthTicketsCompleted}/${m.monthTickets.length} hoàn thành</td><td>Tồn đọng đang mở toàn nhà máy: ${m.openTicketsAll.length} ticket</td></tr>`
+              : ''
+          }
+          ${
+            s.showSafetyCompliance
+              ? `<tr><td><strong>An toàn lao động &amp; Môi trường (HSE)</strong></td><td class="num">${hseSummary.accidentCount} TNLĐ · ${hseSummary.nearMissCount} Near-miss</td><td>PCCC &amp; Môi trường: <strong>${hseSummary.envComplianceOk ? 'Đạt chuẩn' : 'Cần khắc phục'}</strong>${hseSummary.fireSafetyNote ? ` — ${escapeHtml(hseSummary.fireSafetyNote)}` : ''}</td></tr>
+                 <tr><td><strong>Kiểm tra đầu ngày &amp; Hồ sơ kiểm định</strong></td><td class="num">${m.morningCompleted}/${m.monthMorningChecks.length} lượt KTĐN</td><td>Bất thường phát hiện: ${m.morningIssues} · Hồ sơ kiểm định cần xử lý: ${plantSnapshot.inspectionAlertItems.length}</td></tr>`
+              : ''
+          }
+        </tbody>
+      </table>
+      ${
+        s.showMaintenanceTickets && topTicketsForExport.length > 0
+          ? `<div class="sub-table-title">Danh Sách Tickets Trọng Điểm</div>
+          <table class="compact-table">
+            <thead>
+              <tr>
+                <th style="width:20%;">Mã Ticket</th>
+                <th style="width:42%;">Nội Dung Sự Cố / Công Việc</th>
+                <th style="width:18%;">Phụ Trách</th>
+                <th style="width:10%;">Ưu Tiên</th>
+                <th style="width:10%;">Trạng Thái</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${topTicketsForExport
+                .map(
+                  (t) => `<tr>
+                <td class="mono">${escapeHtml(t.maTicket)}</td>
+                <td>${escapeHtml(t.tieuDe)}</td>
+                <td>${escapeHtml(t.nguoiPhuTrach)}</td>
+                <td>${escapeHtml(t.mucDoUuTien)}</td>
+                <td class="${t.trangThai === 'Hoàn thành' ? 'tone-good' : 'tone-warn'}" style="font-weight:700;">${escapeHtml(t.trangThai)}</td>
+              </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>`
+          : ''
+      }
+    </section>`
         : '';
 
     const projInvHtml =
       s.showProjects || s.showInventoryPurchases
-        ? `<h2>${nextSecTitle('Dự Án Hạ Tầng, Kho Phụ Tùng &amp; Đề Xuất Mua Sắm')}</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Phân Hệ</th>
-          <th class="num">Quy Mô / Tình Trạng</th>
-          <th>Chi Tiết</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${
-          s.showProjects
-            ? `<tr><td>Dự án hạ tầng &amp; cải tạo</td><td class="num">${plantSnapshot.activeProjects.length} đang chạy · ${plantSnapshot.completedProjects.length} hoàn thành</td><td>${
-                showMoney
-                  ? `Ngân sách: ${escapeHtml(formatVND(plantSnapshot.totalProjectBudget))} · Thực chi: ${escapeHtml(formatVND(plantSnapshot.totalProjectActual))}`
-                  : `Tổng số danh mục theo dõi: ${projects.length} dự án`
-              }</td></tr>`
-            : ''
-        }
-        ${
-          s.showInventoryPurchases
-            ? `<tr><td>Kho phụ tùng &amp; Đề xuất mua sắm</td><td class="num">${plantSnapshot.lowStockParts.length} mã dưới tồn · ${plantSnapshot.pendingPurchases.length} phiếu chờ duyệt</td><td>${
-                showMoney
-                  ? `Giá trị kho: ${escapeHtml(formatVND(plantSnapshot.totalInventoryValue))} · Dự toán chờ duyệt: ${escapeHtml(formatVND(plantSnapshot.pendingPurchasesValue))}`
-                  : `Đang theo dõi tồn kho an toàn & tiến độ cung ứng phụ tùng`
-              }</td></tr>`
-            : ''
-        }
-      </tbody>
-    </table>`
+        ? `<section class="section avoid-break">
+      ${nextSecHeading('Tiến Độ Dự Án Hạ Tầng, Kho Phụ Tùng &amp; Đề Xuất Mua Sắm', `${plantSnapshot.activeProjects.length} dự án đang chạy · ${plantSnapshot.pendingPurchases.length} phiếu chờ duyệt`)}
+      <table>
+        <thead>
+          <tr>
+            <th style="width:28%;">Phân Hệ</th>
+            <th class="num" style="width:26%;">Quy Mô / Tình Trạng</th>
+            <th style="width:46%;">Chi Tiết Trọng Tâm</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${
+            s.showProjects
+              ? `<tr><td><strong>Dự án hạ tầng &amp; cải tạo</strong></td><td class="num">${plantSnapshot.activeProjects.length} đang chạy · ${plantSnapshot.completedProjects.length} hoàn thành</td><td>${
+                  showMoney
+                    ? `Ngân sách: ${escapeHtml(formatVND(plantSnapshot.totalProjectBudget))} · Thực chi: ${escapeHtml(formatVND(plantSnapshot.totalProjectActual))}`
+                    : `Tổng số danh mục theo dõi: ${projects.length} dự án`
+                }</td></tr>`
+              : ''
+          }
+          ${
+            s.showInventoryPurchases
+              ? `<tr><td><strong>Kho phụ tùng &amp; Đề xuất mua sắm</strong></td><td class="num">${plantSnapshot.lowStockParts.length} mã dưới tồn · ${plantSnapshot.pendingPurchases.length} chờ duyệt</td><td>${
+                  showMoney
+                    ? `Giá trị kho: ${escapeHtml(formatVND(plantSnapshot.totalInventoryValue))} · Dự toán trình duyệt: ${escapeHtml(formatVND(plantSnapshot.pendingPurchasesValue))}`
+                    : `Đang theo dõi tồn kho an toàn &amp; tiến độ cung ứng phụ tùng`
+                }</td></tr>`
+              : ''
+          }
+        </tbody>
+      </table>
+    </section>`
         : '';
 
     const commentaryHtml = s.showExecutiveCommentary
-      ? `<h2>${nextSecTitle('Điểm Nổi Bật &amp; Thành Tựu Trong Tháng')}</h2>
-    <div class="box">${nl2br(highlights)}</div>
-
-    <h2>${nextSecTitle('Sự Cố, Rủi Ro &amp; Tồn Đọng Cần Lưu Ý')}</h2>
-    <div class="box">${nl2br(risksAndIssues)}</div>
-
-    <h2>${nextSecTitle('Kế Hoạch Trọng Tâm &amp; Đề Xuất Phê Duyệt Tháng Tới')}</h2>
-    <div class="box">${nl2br(nextMonthPlan)}</div>
-
-    ${
-      customNotesContent.trim()
-        ? `<h2>${nextSecTitle(escapeHtml(customNotesTitle.trim() || 'Phụ Lục / Ghi Chú Bổ Sung'))}</h2><div class="box">${nl2br(customNotesContent)}</div>`
-        : ''
-    }
-
-    ${
-      directorFeedback.trim()
-        ? `<h2>${nextSecTitle(`Ý Kiến Chỉ Đạo Của ${escapeHtml(reportConfig.recipientTitle || 'Ban Giám Đốc')}`)}</h2><div class="box">${nl2br(directorFeedback)}</div>`
-        : ''
-    }`
+      ? `<section class="section avoid-break">
+      ${nextSecHeading(`Nhận Xét Điều Hành &amp; Kiến Nghị Trình ${escapeHtml(reportConfig.recipientTitle || 'Ban Giám Đốc')}`)}
+      <div class="memo-grid">
+        <div class="memo-col">
+          <div class="memo-title">A. Thành Tựu &amp; Điểm Nổi Bật</div>
+          <div class="memo-body">${nl2br(highlights)}</div>
+        </div>
+        <div class="memo-col">
+          <div class="memo-title">B. Sự Cố, Rủi Ro &amp; Tồn Đọng</div>
+          <div class="memo-body">${nl2br(risksAndIssues)}</div>
+        </div>
+        <div class="memo-col">
+          <div class="memo-title">C. Kế Hoạch &amp; Đề Xuất Tháng Tới</div>
+          <div class="memo-body">${nl2br(nextMonthPlan)}</div>
+        </div>
+      </div>
+      ${
+        customNotesContent.trim()
+          ? `<div class="memo-extra"><div class="memo-title">D. ${escapeHtml(customNotesTitle.trim() || 'Phụ Lục / Nội Dung Bổ Sung')}</div><div class="memo-body">${nl2br(customNotesContent)}</div></div>`
+          : ''
+      }
+      ${
+        directorFeedback.trim()
+          ? `<div class="memo-extra"><div class="memo-title">E. Ý Kiến Chỉ Đạo Của ${escapeHtml(reportConfig.recipientTitle || 'Ban Giám Đốc')}</div><div class="memo-body">${nl2br(directorFeedback)}</div></div>`
+          : ''
+      }
+    </section>`
       : '';
 
     const signatureHtml = s.showSignatureBlock
-      ? `<div class="sign-grid">
-      <div><div><strong>NGƯỜI LẬP BÁO CÁO</strong></div><div style="color:#64748b;">(Ký và ghi rõ họ tên)</div><div class="sign-line">${escapeHtml(preparedBy || currentUser.tenNhanVien)}</div></div>
-      <div><div><strong>KIỂM DUYỆT KỸ THUẬT</strong></div><div style="color:#64748b;">(${escapeHtml(reportConfig.reviewerTitle || 'Trưởng Bộ Phận Quản Lý Hạ Tầng')})</div><div class="sign-line">${escapeHtml(reviewerName || reportConfig.reviewerTitle || 'Trưởng Bộ Phận Quản Lý Hạ Tầng')}</div></div>
-      <div><div><strong>${escapeHtml((reportConfig.approverTitle || 'BAN GIÁM ĐỐC PHÊ DUYỆT').toUpperCase())}</strong></div><div style="color:#64748b;">(Ký duyệt &amp; đóng dấu)</div><div class="sign-line">${escapeHtml(reportConfig.recipientTitle || 'Ban Giám Đốc')}</div></div>
-    </div>`
+      ? `<section class="section avoid-break sign-section">
+      <div class="sign-date">Ngày …… tháng …… năm ${escapeHtml(selectedMonth.slice(0, 4) || String(new Date().getFullYear()))}</div>
+      <div class="sign-grid">
+        <div class="sign-col">
+          <div class="sign-role">NGƯỜI LẬP BÁO CÁO</div>
+          <div class="sign-hint">(Ký và ghi rõ họ tên)</div>
+          <div class="sign-name">${escapeHtml(preparedBy || currentUser.tenNhanVien)}</div>
+        </div>
+        <div class="sign-col">
+          <div class="sign-role">KIỂM DUYỆT KỸ THUẬT</div>
+          <div class="sign-hint">(${escapeHtml(reportConfig.reviewerTitle || 'Trưởng Bộ Phận Quản Lý Hạ Tầng')})</div>
+          <div class="sign-name">${escapeHtml(reviewerName || reportConfig.reviewerTitle || 'Trưởng Bộ Phận Quản Lý Hạ Tầng')}</div>
+        </div>
+        <div class="sign-col">
+          <div class="sign-role">${escapeHtml((reportConfig.approverTitle || 'BAN GIÁM ĐỐC PHÊ DUYỆT').toUpperCase())}</div>
+          <div class="sign-hint">(Ký duyệt và đóng dấu)</div>
+          <div class="sign-name">${escapeHtml(reportConfig.recipientTitle || 'Ban Giám Đốc')}</div>
+        </div>
+      </div>
+    </section>`
       : '';
 
     const htmlDoc = `<!DOCTYPE html>
@@ -1303,56 +1550,136 @@ export const MonthlyBoardReportTab: React.FC = () => {
   <meta charset="UTF-8" />
   <title>${escapeHtml(reportTitle)}</title>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; background:#f8fafc; color:#0f172a; margin:0; padding:24px; line-height:1.5; }
-    .sheet { max-width:960px; margin:0 auto; background:#ffffff; border:1px solid #cbd5e1; border-radius:12px; padding:32px; }
-    .header { display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #0f172a; padding-bottom:16px; margin-bottom:16px; gap:16px; }
-    .hse-bar { display:flex; flex-wrap:wrap; gap:16px; padding:10px 14px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; font-size:12px; margin-bottom:20px; }
-    .kpi-grid { display:grid; gap:12px; margin-bottom:24px; }
-    .kpi { border:1px solid #e2e8f0; border-radius:8px; padding:12px 14px; background:#f8fafc; }
-    .kpi-label { font-size:11px; color:#475569; font-weight:600; margin-bottom:4px; }
-    .kpi-val { font-size:18px; font-weight:800; font-family:ui-monospace, monospace; color:#0f172a; }
-    .kpi-sub { font-size:11px; color:#64748b; margin-top:4px; }
-    h2 { font-size:13px; font-weight:800; color:#0f172a; border-bottom:1px solid #e2e8f0; padding-bottom:6px; margin:22px 0 10px 0; text-transform:uppercase; letter-spacing:0.03em; }
-    table { width:100%; border-collapse:collapse; font-size:12px; margin-bottom:14px; }
-    th, td { border:1px solid #e2e8f0; padding:7px 10px; text-align:left; vertical-align:top; }
-    th { background:#f1f5f9; font-weight:700; color:#1e293b; }
-    .num { text-align:right; font-family:ui-monospace, monospace; }
-    .box { border:1px solid #e2e8f0; border-radius:8px; padding:12px 14px; background:#f8fafc; font-size:12.5px; }
-    .sign-grid { display:grid; grid-template-columns:repeat(3, 1fr); gap:24px; margin-top:34px; text-align:center; font-size:12px; }
-    .sign-line { margin-top:56px; font-weight:700; color:#0f172a; }
-    @media print { body { background:#fff; padding:0; } .sheet { border:none; padding:0; } }
+    @page { size: A4 portrait; margin: 13mm 14mm 15mm 14mm; }
+    * { box-sizing: border-box; }
+    body { font-family: 'Plus Jakarta Sans', 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; background:#eef2f7; color:#0f172a; margin:0; padding:24px; line-height:1.5; font-size:12px; -webkit-font-smoothing:antialiased; }
+    .sheet { max-width:920px; margin:0 auto; background:#ffffff; border:1px solid #cbd5e1; box-shadow:0 12px 32px rgba(15,23,42,0.08); }
+    .top-bar { height:6px; background:linear-gradient(90deg, #0f2942 0%, #0369a1 65%, #0891b2 100%); }
+    .content { padding:28px 34px 24px 34px; }
+    .masthead { display:flex; justify-content:space-between; align-items:flex-start; gap:20px; padding-bottom:16px; border-bottom:2px solid #0f2942; }
+    .org-kicker { font-size:10.5px; font-weight:800; letter-spacing:0.1em; text-transform:uppercase; color:#0369a1; }
+    .org-dept { font-size:11.5px; font-weight:600; color:#475569; margin-top:2px; }
+    h1 { margin:8px 0 0 0; font-size:20px; font-weight:800; letter-spacing:-0.02em; color:#0f172a; line-height:1.28; }
+    .doc-box { text-align:right; font-size:11px; color:#475569; white-space:nowrap; }
+    .doc-code { font-family:ui-monospace,monospace; font-size:12px; font-weight:800; color:#0f2942; }
+    .meta-grid { display:grid; grid-template-columns:repeat(4, 1fr); border-bottom:1px solid #cbd5e1; background:#f8fafc; }
+    .meta-cell { padding:9px 12px; border-right:1px solid #e2e8f0; }
+    .meta-cell:last-child { border-right:none; }
+    .meta-label { font-size:9.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.06em; color:#64748b; }
+    .meta-val { font-size:11.5px; font-weight:700; color:#0f172a; margin-top:2px; }
+    .hse-strip { display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:8px 0; border-bottom:1px solid #e2e8f0; font-size:11px; color:#334155; }
+    .section { margin-top:22px; }
+    .avoid-break { break-inside:avoid; page-break-inside:avoid; }
+    .sec-head { margin-bottom:10px; border-bottom:1px solid #cbd5e1; padding-bottom:6px; }
+    .sec-kicker { font-size:9.5px; font-weight:800; letter-spacing:0.12em; text-transform:uppercase; color:#0369a1; }
+    .sec-title-row { display:flex; justify-content:space-between; align-items:baseline; gap:12px; margin-top:2px; }
+    h2 { margin:0; font-size:13.5px; font-weight:800; color:#0f2942; letter-spacing:-0.01em; }
+    .sec-sub { font-size:10.5px; color:#64748b; font-family:ui-monospace,monospace; }
+    .kpi-strip { display:grid; border:1px solid #cbd5e1; }
+    .kpi-cell { padding:12px 14px; border-right:1px solid #e2e8f0; }
+    .kpi-cell:last-child { border-right:none; }
+    .kpi-label { font-size:9.5px; font-weight:700; letter-spacing:0.06em; color:#64748b; }
+    .kpi-val { font-size:19px; font-weight:800; font-family:ui-monospace,monospace; color:#0f172a; margin-top:4px; }
+    .kpi-val small { font-size:11px; font-weight:600; color:#64748b; }
+    .kpi-meta { font-size:10.5px; color:#475569; margin-top:6px; font-family:ui-monospace,monospace; }
+    .bar-track { height:4px; background:#e2e8f0; margin-top:7px; overflow:hidden; }
+    .bar-fill { height:100%; }
+    .fill-good { background:#059669; }
+    .fill-warn { background:#d97706; }
+    .fill-brand { background:#0284c7; }
+    table { width:100%; border-collapse:collapse; font-size:11.5px; }
+    th, td { border-bottom:1px solid #e2e8f0; padding:7px 9px; text-align:left; vertical-align:top; }
+    thead th { background:#f1f5f9; border-top:1px solid #cbd5e1; border-bottom:1.5px solid #94a3b8; font-size:10.5px; font-weight:800; color:#0f2942; text-transform:uppercase; letter-spacing:0.03em; }
+    tbody tr:nth-child(even) { background:#fafcff; }
+    tr.total-row td { background:#f1f5f9 !important; border-top:1.5px solid #0f2942; border-bottom:1.5px solid #0f2942; }
+    .compact-table th, .compact-table td { padding:5.5px 8px; font-size:11px; }
+    .sub-table-title { font-size:11px; font-weight:800; color:#0f2942; margin:12px 0 6px 0; text-transform:uppercase; letter-spacing:0.04em; }
+    .sub-line { font-size:10px; color:#64748b; margin-top:2px; }
+    .num { text-align:right; font-family:ui-monospace,monospace; font-variant-numeric:tabular-nums; }
+    .mono { font-family:ui-monospace,monospace; font-weight:700; color:#0369a1; }
+    .muted { color:#64748b; }
+    .tone-good { color:#047857; }
+    .tone-warn { color:#b45309; }
+    .tone-bad { color:#be123c; }
+    .tone-brand { color:#0369a1; }
+    .chart-box { border:1px solid #e2e8f0; padding:12px 14px; background:#ffffff; }
+    .legend-row { display:flex; justify-content:center; gap:18px; margin-top:6px; font-size:10.5px; color:#475569; font-weight:600; }
+    .legend-row i { display:inline-block; width:10px; height:10px; margin-right:5px; vertical-align:middle; }
+    .memo-grid { display:grid; grid-template-columns:repeat(3, 1fr); gap:14px; }
+    .memo-col, .memo-extra { border-top:2px solid #0f2942; padding-top:8px; }
+    .memo-extra { margin-top:12px; border-top:1px solid #cbd5e1; }
+    .memo-title { font-size:11px; font-weight:800; color:#0f2942; margin-bottom:6px; text-transform:uppercase; letter-spacing:0.03em; }
+    .memo-body p { margin:0 0 5px 0; font-size:11.5px; color:#1e293b; line-height:1.55; }
+    .sign-section { margin-top:28px; padding-top:14px; border-top:1.5px solid #cbd5e1; }
+    .sign-date { text-align:right; font-style:italic; font-size:11px; color:#475569; margin-bottom:12px; }
+    .sign-grid { display:grid; grid-template-columns:repeat(3, 1fr); gap:24px; text-align:center; }
+    .sign-role { font-size:11px; font-weight:800; color:#0f2942; letter-spacing:0.04em; }
+    .sign-hint { font-size:10px; color:#64748b; font-style:italic; margin-top:2px; }
+    .sign-name { margin-top:54px; padding-top:6px; border-top:1px dotted #94a3b8; font-size:11.5px; font-weight:700; color:#0f172a; }
+    .doc-footer { margin-top:22px; padding-top:10px; border-top:1px solid #e2e8f0; display:flex; justify-content:space-between; font-size:10px; color:#64748b; }
+    @media print {
+      body { background:#ffffff; padding:0; }
+      .sheet { border:none; box-shadow:none; max-width:100%; }
+      .content { padding:10px 0 0 0; }
+    }
   </style>
 </head>
 <body>
   <div class="sheet">
-    <div class="header">
-      <div>
-        <div style="font-size:11px;font-weight:800;color:#0369a1;letter-spacing:0.06em;">${escapeHtml(reportConfig.companyName)}</div>
-        <div style="font-size:11.5px;font-weight:600;color:#475569;margin-top:2px;">${escapeHtml(reportConfig.departmentName)}</div>
-        <h1 style="margin:6px 0 4px 0;font-size:19px;font-weight:800;">${escapeHtml(reportTitle)}</h1>
-        <div style="font-size:12px;color:#475569;">Kỳ báo cáo: <strong>${escapeHtml(formatMonthLabelVN(selectedMonth))}</strong> · Kính gửi: <strong>${escapeHtml(reportConfig.recipientTitle || 'Ban Giám Đốc')}</strong></div>
+    <div class="top-bar"></div>
+    <div class="content">
+      <div class="masthead">
+        <div>
+          <div class="org-kicker">${escapeHtml(reportConfig.companyName || UI_TEXTS.brand.appName)}</div>
+          <div class="org-dept">${escapeHtml(reportConfig.departmentName)}</div>
+          <h1>${escapeHtml(reportTitle)}</h1>
+        </div>
+        <div class="doc-box">
+          <div class="doc-code">${escapeHtml(docCode)}</div>
+          <div>Trạng thái: <strong>${escapeHtml(reportStatus)}</strong></div>
+          <div>Mẫu: ${escapeHtml(activePresetMeta.shortLabel)}</div>
+          <div>Phát hành: ${escapeHtml(issuedDateVN)}</div>
+        </div>
       </div>
-      <div style="text-align:right;font-size:11.5px;color:#475569;white-space:nowrap;">
-        <div>Số hiệu: <strong style="font-family:ui-monospace,monospace;">${escapeHtml(reportConfig.documentCode || buildDocumentCode(selectedMonth))}</strong></div>
-        <div>Trạng thái: <strong>${escapeHtml(reportStatus)}</strong></div>
-        <div>Người lập: <strong>${escapeHtml(preparedBy || currentUser.tenNhanVien)}</strong></div>
-        <div>Ngày xuất: ${escapeHtml(new Date().toLocaleDateString('vi-VN'))}</div>
+
+      <div class="meta-grid">
+        <div class="meta-cell">
+          <div class="meta-label">Kính gửi</div>
+          <div class="meta-val">${escapeHtml(reportConfig.recipientTitle || 'Ban Giám Đốc')}</div>
+        </div>
+        <div class="meta-cell">
+          <div class="meta-label">Kỳ báo cáo &amp; Đối chiếu</div>
+          <div class="meta-val">${escapeHtml(formatMonthLabelVN(selectedMonth))} <span class="muted" style="font-weight:500;">vs ${escapeHtml(formatShortMonth(prevMonth))}</span></div>
+        </div>
+        <div class="meta-cell">
+          <div class="meta-label">Người lập báo cáo</div>
+          <div class="meta-val">${escapeHtml(preparedBy || currentUser.tenNhanVien)}</div>
+        </div>
+        <div class="meta-cell">
+          <div class="meta-label">Kiểm duyệt kỹ thuật</div>
+          <div class="meta-val">${escapeHtml(reviewerName || reportConfig.reviewerTitle)}</div>
+        </div>
+      </div>
+
+      <div class="hse-strip">
+        <div><strong>An toàn HSE:</strong> <span class="${hseSummary.accidentCount === 0 ? 'tone-good' : 'tone-bad'}"><strong>${hseSummary.accidentCount} TNLĐ</strong></span> · ${hseSummary.nearMissCount} Near-miss · PCCC &amp; Môi trường: <strong class="${hseSummary.envComplianceOk ? 'tone-good' : 'tone-warn'}">${hseSummary.envComplianceOk ? 'Đạt chuẩn' : 'Cần khắc phục'}</strong></div>
+        <div style="font-family:ui-monospace,monospace;">Định mức KPI: Sẵn sàng ≥${reportConfig.targets.availabilityPct}% · PM ≥${reportConfig.targets.pmCompletionPct}% · Solar ≥${reportConfig.targets.solarRatioPct}%</div>
+      </div>
+
+      ${kpiHtml}
+      ${infraHtml}
+      ${chartsHtml}
+      ${energyTableHtml}
+      ${maintSafetyHtml}
+      ${projInvHtml}
+      ${commentaryHtml}
+      ${signatureHtml}
+
+      <div class="doc-footer">
+        <span>${escapeHtml(docCode)} · ${escapeHtml(reportConfig.departmentName)}</span>
+        <span>Tài liệu điều hành nội bộ trình ${escapeHtml(reportConfig.recipientTitle || 'Ban Giám Đốc')} · ${escapeHtml(issuedDateVN)}</span>
       </div>
     </div>
-
-    <div class="hse-bar">
-      <span><strong>An toàn HSE:</strong> ${hseSummary.accidentCount} TNLĐ · ${hseSummary.nearMissCount} Near-miss</span>
-      <span><strong>Môi trường &amp; PCCC:</strong> ${hseSummary.envComplianceOk ? 'Đạt chuẩn' : 'Cần khắc phục'}</span>
-      <span><strong>Mẫu báo cáo:</strong> ${escapeHtml(activePresetMeta.shortLabel)}${!showMoney ? ' (Ẩn chi phí)' : ''}</span>
-    </div>
-
-    ${kpiHtml}
-    ${infraHtml}
-    ${energyTableHtml}
-    ${maintSafetyHtml}
-    ${projInvHtml}
-    ${commentaryHtml}
-    ${signatureHtml}
   </div>
 </body>
 </html>`;
@@ -1361,7 +1688,7 @@ export const MonthlyBoardReportTab: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${(reportConfig.documentCode || `BaoCao_Thang_${selectedMonth}`).replace(/[^A-Za-z0-9_-]/g, '_')}.html`;
+    a.download = `${docCode.replace(/[^A-Za-z0-9_-]/g, '_')}.html`;
     a.click();
     URL.revokeObjectURL(url);
     showTransientNotice(`Đã tải xuống file báo cáo HTML kỳ ${formatMonthLabelVN(selectedMonth)}.`);
@@ -1456,7 +1783,7 @@ export const MonthlyBoardReportTab: React.FC = () => {
         sharePct: m.totalZoneKwh > 0 ? (m.prodKwh / denom) * 100 : 0,
         kwhPerHour: m.totalHours > 0 ? m.prodKwh / hrs : 0,
         cost: m.prodKwh * m.avgCostPerKwh,
-        color: '#8b5cf6',
+        color: '#1e3a8a',
       },
       {
         name: 'Utility (Phụ Trợ)',
@@ -1466,7 +1793,7 @@ export const MonthlyBoardReportTab: React.FC = () => {
         sharePct: m.totalZoneKwh > 0 ? (m.utilKwh / denom) * 100 : 0,
         kwhPerHour: m.totalHours > 0 ? m.utilKwh / hrs : 0,
         cost: m.utilKwh * m.avgCostPerKwh,
-        color: '#06b6d4',
+        color: '#0284c7',
       },
       {
         name: 'Office (Văn Phòng)',
@@ -1476,7 +1803,7 @@ export const MonthlyBoardReportTab: React.FC = () => {
         sharePct: m.totalZoneKwh > 0 ? (m.officeKwh / denom) * 100 : 0,
         kwhPerHour: m.totalHours > 0 ? m.officeKwh / hrs : 0,
         cost: m.officeKwh * m.avgCostPerKwh,
-        color: '#ec4899',
+        color: '#64748b',
       },
     ];
   }, [currentMetrics, previousMetrics]);
@@ -1656,98 +1983,129 @@ export const MonthlyBoardReportTab: React.FC = () => {
         />
       )}
 
-      {/* Printable Formal FM Document Masthead & Executive KPI Strip */}
-      <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 print-break-inside-avoid">
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-bold tracking-wider uppercase text-cyan-600 dark:text-cyan-400">
-              <span>{reportConfig.companyName || UI_TEXTS.brand.appName}</span>
-              <span className="text-slate-400" aria-hidden="true">·</span>
-              <span className="text-slate-600 dark:text-slate-400 normal-case font-semibold tracking-normal">
-                {reportConfig.departmentName}
-              </span>
-            </div>
-            <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-slate-100">
-              {reportTitle ||
-                `Báo Cáo Quản Lý Cơ Sở Hạ Tầng, Bảo Trì & Năng Lượng Nhà Máy — ${formatMonthLabelVN(selectedMonth)}`}
-            </h1>
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
-              <span>
-                Kính gửi:{' '}
-                <strong className="text-slate-900 dark:text-slate-100">
-                  {reportConfig.recipientTitle || 'Ban Giám Đốc'}
-                </strong>
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Kỳ báo cáo:{' '}
-                <strong className="font-mono text-slate-900 dark:text-slate-100">
-                  {formatMonthLabelVN(selectedMonth)}
-                </strong>
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Đối chiếu: <span className="font-mono">{formatMonthLabelVN(prevMonth)}</span>
-              </span>
-            </div>
-          </div>
-          <div className="text-xs text-slate-600 dark:text-slate-400 sm:text-right space-y-1 shrink-0">
-            <div>
-              Số hiệu:{' '}
-              <strong className="font-mono text-slate-900 dark:text-slate-100">
-                {reportConfig.documentCode || buildDocumentCode(selectedMonth)}
-              </strong>
-            </div>
-            <div>
-              Người lập:{' '}
-              <strong className="text-slate-900 dark:text-slate-100">
-                {preparedBy || currentUser.tenNhanVien}
-              </strong>
-            </div>
-            <div>
-              Kiểm duyệt:{' '}
-              <strong className="text-slate-900 dark:text-slate-100">
-                {reviewerName || reportConfig.reviewerTitle}
-              </strong>
-            </div>
-            <div className="font-mono text-[11px]">
-              Ngày tổng hợp: {new Date().toLocaleDateString('vi-VN')}
-            </div>
-          </div>
-        </div>
+      {/* =====================================================================
+          UNIFIED EXECUTIVE BOARD REPORT DOSSIER SHEET (Screen & A4 Print)
+         ===================================================================== */}
+      <article className="board-report-sheet bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+        {/* Corporate Top Accent Stripe */}
+        <div
+          className="h-1.5 w-full bg-gradient-to-r from-slate-900 via-sky-800 to-cyan-600 dark:from-sky-500 dark:via-cyan-400 dark:to-blue-600"
+          aria-hidden="true"
+        />
 
-        {/* Unboxed HSE & Target Compliance Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2.5 border-b border-slate-200/80 dark:border-slate-800/80 text-xs">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600 dark:text-slate-300">
+        {/* Formal Document Control Masthead */}
+        <header className="px-6 sm:px-8 lg:px-10 pt-6 pb-5 border-b-2 border-slate-900 dark:border-slate-700 print-break-inside-avoid">
+          <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-bold tracking-[0.1em] uppercase text-sky-800 dark:text-sky-400">
+                <span>{reportConfig.companyName || UI_TEXTS.brand.appName}</span>
+                <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">|</span>
+                <span className="text-slate-600 dark:text-slate-400 normal-case font-semibold tracking-normal">
+                  {reportConfig.departmentName}
+                </span>
+              </div>
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-snug text-balance">
+                {reportTitle ||
+                  `Báo Cáo Quản Lý Cơ Sở Hạ Tầng, Bảo Trì & Năng Lượng Nhà Máy — ${formatMonthLabelVN(selectedMonth)}`}
+              </h1>
+            </div>
+
+            <div className="md:text-right shrink-0 space-y-0.5 text-xs text-slate-600 dark:text-slate-400">
+              <div className="font-mono text-sm font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                {reportConfig.documentCode || buildDocumentCode(selectedMonth)}
+              </div>
+              <div>
+                Trạng thái:{' '}
+                <strong
+                  className={
+                    reportStatus === 'Đã gửi BGĐ'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : reportStatus === 'Đã duyệt nội bộ'
+                      ? 'text-sky-700 dark:text-sky-400'
+                      : 'text-amber-700 dark:text-amber-400'
+                  }
+                >
+                  {reportStatus}
+                </strong>
+              </div>
+              <div className="font-mono text-[11px] tabular-nums">
+                Phát hành: {new Date().toLocaleDateString('vi-VN')}
+              </div>
+            </div>
+          </div>
+        </header>
+
+        {/* 4-Column Document Control Metadata Strip */}
+        <dl className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 bg-slate-50/80 dark:bg-slate-950/50 border-b border-slate-200 dark:border-slate-800 text-xs print-break-inside-avoid">
+          <div className="px-6 sm:px-7 py-3">
+            <dt className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Kính gửi
+            </dt>
+            <dd className="font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+              {reportConfig.recipientTitle || 'Ban Giám Đốc'}
+            </dd>
+          </div>
+          <div className="px-6 sm:px-7 py-3">
+            <dt className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Kỳ báo cáo &amp; Đối chiếu
+            </dt>
+            <dd className="font-mono font-bold text-slate-900 dark:text-slate-100 mt-0.5 tabular-nums">
+              {formatMonthLabelVN(selectedMonth)}{' '}
+              <span className="font-normal text-slate-500 dark:text-slate-400">
+                vs {formatShortMonth(prevMonth)}
+              </span>
+            </dd>
+          </div>
+          <div className="px-6 sm:px-7 py-3">
+            <dt className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Người lập báo cáo
+            </dt>
+            <dd className="font-bold text-slate-900 dark:text-slate-100 mt-0.5 truncate">
+              {preparedBy || currentUser.tenNhanVien}
+            </dd>
+          </div>
+          <div className="px-6 sm:px-7 py-3">
+            <dt className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Kiểm duyệt kỹ thuật
+            </dt>
+            <dd className="font-bold text-slate-900 dark:text-slate-100 mt-0.5 truncate">
+              {reviewerName || reportConfig.reviewerTitle}
+            </dd>
+          </div>
+        </dl>
+
+        {/* Unboxed Executive HSE & KPI Target Compliance Ribbon */}
+        <div className="px-6 sm:px-8 lg:px-10 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-x-5 gap-y-1.5 text-xs print-break-inside-avoid">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700 dark:text-slate-300">
             <span className="inline-flex items-center gap-1.5 font-semibold">
               <ShieldCheck
                 className={`w-3.5 h-3.5 shrink-0 ${
                   hseSummary.accidentCount === 0 && hseSummary.envComplianceOk
-                    ? 'text-emerald-500'
-                    : 'text-rose-500'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
                 }`}
               />
               <span>An toàn HSE:</span>
               <strong
-                className={`font-mono ${
+                className={`font-mono tabular-nums ${
                   hseSummary.accidentCount === 0
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-rose-600 dark:text-rose-400'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-rose-700 dark:text-rose-400'
                 }`}
               >
                 {hseSummary.accidentCount} TNLĐ
               </strong>
             </span>
-            <span className="text-slate-400" aria-hidden="true">·</span>
-            <span className="font-mono">Near-miss: {hseSummary.nearMissCount}</span>
-            <span className="text-slate-400" aria-hidden="true">·</span>
+            <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">Near-miss: {hseSummary.nearMissCount}</span>
+            <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
             <span>
               Môi trường &amp; PCCC:{' '}
               <strong
                 className={
                   hseSummary.envComplianceOk
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-amber-600 dark:text-amber-400'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-amber-700 dark:text-amber-400'
                 }
               >
                 {hseSummary.envComplianceOk ? 'Đạt chuẩn' : 'Cần khắc phục'}
@@ -1755,1111 +2113,1476 @@ export const MonthlyBoardReportTab: React.FC = () => {
             </span>
           </div>
           <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-            Chuẩn KPI: Sẵn sàng ≥{reportConfig.targets.availabilityPct}% · PM ≥{reportConfig.targets.pmCompletionPct}% · Solar ≥{reportConfig.targets.solarRatioPct}%
+            Định mức KPI: Sẵn sàng ≥{reportConfig.targets.availabilityPct}% · PM ≥{reportConfig.targets.pmCompletionPct}% · Solar ≥{reportConfig.targets.solarRatioPct}%
           </div>
         </div>
 
-        {/* Executive KPI Cards */}
-        {reportConfig.sections.showKpiSummary && (
-          <div
-            className={`grid grid-cols-1 sm:grid-cols-2 ${
-              reportConfig.includeFinancials ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
-            } gap-3.5 pt-4`}
-          >
-            {/* KPI 1: Availability */}
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/70 space-y-1.5">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span className="font-semibold">Độ Sẵn Sàng Thiết Bị</span>
-                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-              </div>
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                  {plantSnapshot.availabilityPct.toFixed(1)}%
-                </span>
-                <span
-                  className={`text-[11px] font-bold whitespace-nowrap ${
-                    plantSnapshot.availabilityPct >= reportConfig.targets.availabilityPct
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-amber-600 dark:text-amber-400'
-                  }`}
-                >
-                  {plantSnapshot.availabilityPct >= reportConfig.targets.availabilityPct
-                    ? 'Đạt mục tiêu'
-                    : `Dưới ${reportConfig.targets.availabilityPct}%`}
-                </span>
-              </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                {plantSnapshot.activeEquipment}/{plantSnapshot.totalEquipment} ổn định · {plantSnapshot.maintenanceEquipment} đang xử lý
-              </div>
-            </div>
-
-            {/* KPI 2: Maintenance & PM Compliance */}
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/70 space-y-1.5">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span className="font-semibold">Bảo Trì PM &amp; Sự Cố</span>
-                <Wrench className="w-4 h-4 text-blue-500 shrink-0" />
-              </div>
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                  {currentMetrics.plannedCount + currentMetrics.repairCount}{' '}
-                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">lượt</span>
-                </span>
-                <span
-                  className={`text-[11px] font-bold font-mono tabular-nums whitespace-nowrap ${
-                    pmCompletionPct >= reportConfig.targets.pmCompletionPct
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-amber-600 dark:text-amber-400'
-                  }`}
-                >
-                  PM {pmCompletionPct.toFixed(0)}%
-                </span>
-              </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                PM: {currentMetrics.plannedCount} · Sửa: {currentMetrics.repairCount} · Dừng: {currentMetrics.downtimeHours.toFixed(1)}h
-              </div>
-            </div>
-
-            {/* KPI 3: Electricity */}
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/70 space-y-1.5">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span className="font-semibold">Tổng Điện Tiêu Thụ</span>
-                <Zap className="w-4 h-4 text-amber-500 shrink-0" />
-              </div>
-              <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                {Math.round(currentMetrics.totalEnergyKwh).toLocaleString('vi-VN')}{' '}
-                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">kWh</span>
-              </div>
-              <div className="text-[11px] font-mono tabular-nums flex items-center justify-between gap-1 text-slate-500 dark:text-slate-400">
-                <span
-                  className={
-                    currentMetrics.solarRatioPct >= reportConfig.targets.solarRatioPct
-                      ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
-                      : ''
-                  }
-                >
-                  Solar {currentMetrics.solarRatioPct.toFixed(1)}%
-                </span>
-                {energyDelta !== null && (
-                  <span className={energyDelta > 0 ? 'text-rose-500 font-bold' : 'text-emerald-500 font-bold'}>
-                    {energyDelta >= 0 ? '+' : ''}{energyDelta.toFixed(1)}% MoM
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* KPI 4: Water */}
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/70 space-y-1.5">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span className="font-semibold">Nước &amp; Xử Lý Thải</span>
-                <Droplets className="w-4 h-4 text-cyan-500 shrink-0" />
-              </div>
-              <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                {currentMetrics.waterM3.toLocaleString('vi-VN')}{' '}
-                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">m³</span>
-              </div>
-              <div className="text-[11px] font-mono tabular-nums flex items-center justify-between gap-1 text-slate-500 dark:text-slate-400">
-                <span>
-                  {reportConfig.includeFinancials
-                    ? formatCompactMillions(currentMetrics.totalWaterCost)
-                    : 'Cấp nước & XLNT'}
-                </span>
-                {waterDelta !== null && (
-                  <span className={waterDelta > 0 ? 'text-rose-500 font-bold' : 'text-emerald-500 font-bold'}>
-                    {waterDelta >= 0 ? '+' : ''}{waterDelta.toFixed(1)}% MoM
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* KPI 5: Total OPEX (only when includeFinancials === true) */}
-            {reportConfig.includeFinancials && (
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/70 space-y-1.5">
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                  <span className="font-semibold">Tổng OPEX Tháng</span>
-                  <DollarSign className="w-4 h-4 text-emerald-500 shrink-0" />
+        {/* Sequential Editorial Document Sections */}
+        <div className="divide-y divide-slate-200 dark:divide-slate-800">
+          {/* ===============================================================
+              SECTION I: EXECUTIVE KPI SCORECARD & MoM COMPARISON TABLE
+             =============================================================== */}
+          {reportConfig.sections.showKpiSummary && (
+            <section className="px-6 sm:px-8 lg:px-10 py-6 space-y-5 print-break-inside-avoid">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-sky-700 dark:text-sky-400">
+                    Phần {toRomanNumeral(sectionNumbers.kpiScorecard)}
+                  </div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                    Bảng Điểm Điều Hành &amp; Tổng Hợp KPI Trọng Yếu
+                  </h2>
                 </div>
-                <div className="text-2xl font-extrabold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                  {formatCompactMillions(currentMetrics.totalOpexVND)}
-                </div>
-                <div className="text-[11px] font-mono tabular-nums flex items-center justify-between gap-1 text-slate-500 dark:text-slate-400">
-                  <span>~${Math.round(currentMetrics.totalOpexUSD).toLocaleString('en-US')}</span>
-                  {opexDelta !== null && (
-                    <span className={opexDelta > 0 ? 'text-rose-500 font-bold' : 'text-emerald-500 font-bold'}>
-                      {opexDelta >= 0 ? '+' : ''}{opexDelta.toFixed(1)}% MoM
+                <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                  {formatMonthLabelVN(selectedMonth)} vs {formatMonthLabelVN(prevMonth)}
+                </span>
+              </div>
+
+              {/* Single-Elevation Hairline-Divided KPI Band */}
+              <div
+                className={`grid grid-cols-1 sm:grid-cols-2 ${
+                  reportConfig.includeFinancials ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
+                } divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden`}
+              >
+                {/* KPI 1: Availability */}
+                <div className="p-4 space-y-2 bg-white dark:bg-slate-900/40">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <span>Độ Sẵn Sàng TB</span>
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                      {plantSnapshot.availabilityPct.toFixed(1)}%
                     </span>
-                  )}
+                    <span
+                      className={`text-[11px] font-bold whitespace-nowrap ${
+                        plantSnapshot.availabilityPct >= reportConfig.targets.availabilityPct
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-amber-700 dark:text-amber-400'
+                      }`}
+                    >
+                      {plantSnapshot.availabilityPct >= reportConfig.targets.availabilityPct
+                        ? 'Đạt mục tiêu'
+                        : `Dưới ${reportConfig.targets.availabilityPct}%`}
+                    </span>
+                  </div>
+                  <div className="w-full h-1 bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full ${
+                        plantSnapshot.availabilityPct >= reportConfig.targets.availabilityPct
+                          ? 'bg-emerald-600 dark:bg-emerald-400'
+                          : 'bg-amber-500'
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(0, plantSnapshot.availabilityPct))}%` }}
+                    />
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {plantSnapshot.activeEquipment}/{plantSnapshot.totalEquipment} ổn định · MT ≥{reportConfig.targets.availabilityPct}%
+                  </div>
                 </div>
+
+                {/* KPI 2: PM Completion */}
+                <div className="p-4 space-y-2 bg-white dark:bg-slate-900/40">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <span>Bảo Trì PM</span>
+                    <Wrench className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                      {pmCompletionPct.toFixed(1)}%
+                    </span>
+                    <span
+                      className={`text-[11px] font-bold font-mono tabular-nums whitespace-nowrap ${
+                        pmCompletionPct >= reportConfig.targets.pmCompletionPct
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-amber-700 dark:text-amber-400'
+                      }`}
+                    >
+                      {currentMetrics.plannedCount} PM · {currentMetrics.repairCount} sửa
+                    </span>
+                  </div>
+                  <div className="w-full h-1 bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full ${
+                        pmCompletionPct >= reportConfig.targets.pmCompletionPct
+                          ? 'bg-emerald-600 dark:bg-emerald-400'
+                          : 'bg-amber-500'
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(0, pmCompletionPct))}%` }}
+                    />
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    Dừng máy: {currentMetrics.downtimeHours.toFixed(1)}h · Quá hạn: {plantSnapshot.overduePlans.length}
+                  </div>
+                </div>
+
+                {/* KPI 3: Electricity & Solar */}
+                <div className="p-4 space-y-2 bg-white dark:bg-slate-900/40">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <span>Điện Tiêu Thụ</span>
+                    <Zap className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                  </div>
+                  <div className="flex items-baseline justify-between gap-1.5">
+                    <span className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                      {Math.round(currentMetrics.totalEnergyKwh).toLocaleString('vi-VN')}
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 ml-1">kWh</span>
+                    </span>
+                  </div>
+                  <div className="w-full h-1 bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-sky-600 dark:bg-sky-400"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.max(0, (currentMetrics.solarRatioPct / Math.max(1, reportConfig.targets.solarRatioPct)) * 100)
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums flex items-center justify-between gap-1 text-slate-500 dark:text-slate-400">
+                    <span
+                      className={
+                        currentMetrics.solarRatioPct >= reportConfig.targets.solarRatioPct
+                          ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                          : ''
+                      }
+                    >
+                      Solar {currentMetrics.solarRatioPct.toFixed(1)}%
+                    </span>
+                    {energyDelta !== null && (
+                      <span className={energyDelta > 0 ? 'text-rose-600 dark:text-rose-400 font-bold' : 'text-emerald-700 dark:text-emerald-400 font-bold'}>
+                        {energyDelta >= 0 ? '+' : ''}{energyDelta.toFixed(1)}% MoM
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* KPI 4: Water */}
+                <div className="p-4 space-y-2 bg-white dark:bg-slate-900/40">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <span>Nước &amp; Xử Lý Thải</span>
+                    <Droplets className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+                  </div>
+                  <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    {currentMetrics.waterM3.toLocaleString('vi-VN')}
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 ml-1">m³</span>
+                  </div>
+                  <div className="w-full h-1 bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div className="h-full bg-cyan-600 dark:bg-cyan-400" style={{ width: '100%' }} />
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums flex items-center justify-between gap-1 text-slate-500 dark:text-slate-400">
+                    <span>
+                      {reportConfig.includeFinancials
+                        ? formatCompactMillions(currentMetrics.totalWaterCost)
+                        : 'Cấp nước & XLNT'}
+                    </span>
+                    {waterDelta !== null && (
+                      <span className={waterDelta > 0 ? 'text-rose-600 dark:text-rose-400 font-bold' : 'text-emerald-700 dark:text-emerald-400 font-bold'}>
+                        {waterDelta >= 0 ? '+' : ''}{waterDelta.toFixed(1)}% MoM
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* KPI 5: Total OPEX */}
+                {reportConfig.includeFinancials && (
+                  <div className="p-4 space-y-2 bg-slate-50/70 dark:bg-slate-800/35">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      <span>Tổng OPEX Tháng</span>
+                      <DollarSign className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    </div>
+                    <div className="text-2xl font-bold font-mono tabular-nums text-sky-800 dark:text-sky-400">
+                      {formatCompactMillions(currentMetrics.totalOpexVND)}
+                    </div>
+                    <div className="w-full h-1 bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                      <div className="h-full bg-slate-800 dark:bg-sky-400" style={{ width: '100%' }} />
+                    </div>
+                    <div className="text-[11px] font-mono tabular-nums flex items-center justify-between gap-1 text-slate-500 dark:text-slate-400">
+                      <span>~${Math.round(currentMetrics.totalOpexUSD).toLocaleString('en-US')}</span>
+                      {opexDelta !== null && (
+                        <span className={opexDelta > 0 ? 'text-rose-600 dark:text-rose-400 font-bold' : 'text-emerald-700 dark:text-emerald-400 font-bold'}>
+                          {opexDelta >= 0 ? '+' : ''}{opexDelta.toFixed(1)}% MoM
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        )}
-      </div>
 
-      {/* Standard Factory Infrastructure Health Matrix (6 Pillars) */}
-      {reportConfig.sections.showInfrastructureHealth && (
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 print-break-inside-avoid">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                <Layers className="w-4 h-4 text-cyan-500 shrink-0" />
-                <span>
-                  {sectionNumbers.infraHealth}. Ma Trận Tình Trạng 6 Hệ Thống Cơ Sở Hạ Tầng Trọng Yếu
-                </span>
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Đánh giá chuẩn bộ phận Quản lý Cơ sở Hạ tầng Nhà máy — tự tổng hợp từ danh mục thiết bị, PM, Tickets &amp; Kiểm định (có thể chỉnh sửa ghi chú trực tiếp)
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleRefreshInfraFromLive}
-              className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5 text-cyan-500" />
-              <span>Đồng Bộ Số Liệu Thực Tế</span>
-            </button>
-          </div>
-
-          <SmartHorizontalScroll>
-            <table className="w-full text-xs border-collapse min-w-[740px]">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300">
-                  <th className="py-2.5 px-3 text-left font-bold w-[29%]">Hệ Thống Hạ Tầng Nhà Máy</th>
-                  <th className="py-2.5 px-3 text-left font-bold w-[15%]">Đánh Giá</th>
-                  <th className="py-2.5 px-3 text-left font-bold w-[28%]">Tình Trạng Vận Hành / Độ Sẵn Sàng</th>
-                  <th className="py-2.5 px-3 text-left font-bold w-[28%]">Hành Động &amp; Khuyến Nghị</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {infrastructureSystems.map((sys) => {
-                  const statusTone =
-                    sys.status === 'Cảnh báo'
-                      ? 'text-rose-600 dark:text-rose-400'
-                      : sys.status === 'Cần theo dõi'
-                      ? 'text-amber-600 dark:text-amber-400'
-                      : 'text-emerald-600 dark:text-emerald-400';
-
-                  return (
-                    <tr key={sys.systemKey}>
-                      <td className="py-2.5 px-3 font-semibold text-slate-900 dark:text-slate-100 align-top">
-                        {sys.systemName}
+              {/* Executive MoM Comparison Summary Table */}
+              <SmartHorizontalScroll>
+                <table className="w-full text-xs border-collapse min-w-[660px]">
+                  <thead>
+                    <tr className="border-y border-slate-200 dark:border-slate-800 text-[11px] uppercase tracking-wider">
+                      <th className="py-2.5 px-3 text-left font-bold">Chỉ Tiêu Điều Hành Trọng Yếu</th>
+                      <th className="py-2.5 px-3 text-right font-bold">{formatMonthLabelVN(selectedMonth)}</th>
+                      <th className="py-2.5 px-3 text-right font-bold">{formatMonthLabelVN(prevMonth)}</th>
+                      <th className="py-2.5 px-3 text-right font-bold">Biến Động</th>
+                      <th className="py-2.5 px-3 text-left font-bold">Mục Tiêu / Đánh Giá</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
+                    <tr>
+                      <td className="py-2 px-3 font-semibold text-slate-900 dark:text-slate-100">
+                        Độ sẵn sàng hệ thống thiết bị
                       </td>
-                      <td className="py-2.5 px-3 align-top">
-                        <select
-                          value={sys.status}
-                          onChange={(e) =>
-                            handleUpdateInfraRow(sys.systemKey, {
-                              status: e.target.value as InfrastructureSystemStatus,
-                            })
-                          }
-                          aria-label={`Đánh giá ${sys.systemName}`}
-                          className={`no-print w-full px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-bold cursor-pointer ${statusTone}`}
+                      <td className="py-2 px-3 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                        {plantSnapshot.availabilityPct.toFixed(1)}%
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        Chuẩn ≥ {reportConfig.targets.availabilityPct}%
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono text-slate-400">—</td>
+                      <td className="py-2 px-3">
+                        <span
+                          className={`font-semibold ${
+                            plantSnapshot.availabilityPct >= reportConfig.targets.availabilityPct
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                          }`}
                         >
-                          <option value="Ổn định">Ổn định</option>
-                          <option value="Cần theo dõi">Cần theo dõi</option>
-                          <option value="Cảnh báo">Cảnh báo</option>
-                        </select>
-                        <span className={`hidden print:inline font-bold ${statusTone}`}>
-                          {sys.status}
+                          {plantSnapshot.availabilityPct >= reportConfig.targets.availabilityPct
+                            ? 'Đạt mục tiêu'
+                            : 'Cần cải thiện'}
                         </span>
-                      </td>
-                      <td className="py-2.5 px-3 align-top">
-                        <input
-                          type="text"
-                          value={sys.availabilityNote}
-                          onChange={(e) =>
-                            handleUpdateInfraRow(sys.systemKey, {
-                              availabilityNote: e.target.value,
-                            })
-                          }
-                          className="no-print w-full px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs"
-                        />
-                        <span className="hidden print:inline text-slate-800">
-                          {sys.availabilityNote}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 align-top">
-                        <input
-                          type="text"
-                          value={sys.actionNote}
-                          onChange={(e) =>
-                            handleUpdateInfraRow(sys.systemKey, {
-                              actionNote: e.target.value,
-                            })
-                          }
-                          className="no-print w-full px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs"
-                        />
-                        <span className="hidden print:inline text-slate-800">
-                          {sys.actionNote}
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {' · '}{plantSnapshot.activeEquipment}/{plantSnapshot.totalEquipment} TB
                         </span>
                       </td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </SmartHorizontalScroll>
-        </div>
-      )}
-
-      {/* Executive Charts */}
-      {reportConfig.sections.showCharts && (
-        <div
-          className={`grid grid-cols-1 ${
-            reportConfig.includeFinancials ? 'lg:grid-cols-2' : ''
-          } gap-5 items-stretch print-break-inside-avoid`}
-        >
-          {/* Chart 1: 6-Month Energy Trend by Zone */}
-          <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  {sectionNumbers.energyChart}. Xu Hướng Điện Năng 6 Tháng Theo Khu Vực
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Phân bổ phụ tải Production · Utility · Office (kWh/tháng)
-                </p>
-              </div>
-              <span className="text-xs font-mono text-slate-500 dark:text-slate-400 shrink-0">
-                {sixMonthEnergyTrend[0]?.label} — {sixMonthEnergyTrend[sixMonthEnergyTrend.length - 1]?.label}
-              </span>
-            </div>
-
-            <div className="h-[260px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={sixMonthEnergyTrend} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    stroke={isDark ? '#1e293b' : '#e2e8f0'}
-                    vertical={false}
-                  />
-                  <XAxis
-                    dataKey="label"
-                    tick={{ fill: isDark ? '#94a3b8' : '#475569', fontSize: 11 }}
-                    axisLine={{ stroke: isDark ? '#334155' : '#cbd5e1' }}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    tick={{ fill: isDark ? '#94a3b8' : '#475569', fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                    tickFormatter={(v) => (v >= 1000 ? `${Math.round(v / 1000)}k` : String(v))}
-                  />
-                  <Tooltip
-                    content={<ReportChartTooltip isDark={isDark} unit="kWh" />}
-                    cursor={{ fill: isDark ? 'rgba(148,163,184,0.08)' : 'rgba(15,23,42,0.04)' }}
-                  />
-                  <Legend wrapperStyle={{ fontSize: 11, paddingTop: 8 }} />
-                  <Bar dataKey="Utility" stackId="zone" fill="#06b6d4" radius={[0, 0, 0, 0]} maxBarSize={42} />
-                  <Bar dataKey="Production" stackId="zone" fill="#8b5cf6" radius={[0, 0, 0, 0]} maxBarSize={42} />
-                  <Bar dataKey="Office" stackId="zone" fill="#ec4899" radius={[4, 4, 0, 0]} maxBarSize={42} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-
-          {/* Chart 2: Monthly OPEX Breakdown vs Previous Month (only when includeFinancials === true) */}
-          {reportConfig.includeFinancials && (
-            <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    {sectionNumbers.opexChart}. Đối Chiếu Cơ Cấu Chi Phí Vận Hành (OPEX)
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {formatMonthLabelVN(selectedMonth)} so với {formatMonthLabelVN(prevMonth)} (VNĐ · Solar đã giảm {solarDiscountPct}%)
-                  </p>
-                </div>
-                <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400 shrink-0 tabular-nums">
-                  {formatVND(currentMetrics.totalOpexVND)}
-                </span>
-              </div>
-
-              <div className="h-[260px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={costComparisonData} margin={{ top: 8, right: 12, left: 4, bottom: 0 }}>
-                    <CartesianGrid
-                      strokeDasharray="3 3"
-                      stroke={isDark ? '#1e293b' : '#e2e8f0'}
-                      vertical={false}
-                    />
-                    <XAxis
-                      dataKey="name"
-                      tick={{ fill: isDark ? '#94a3b8' : '#475569', fontSize: 11 }}
-                      axisLine={{ stroke: isDark ? '#334155' : '#cbd5e1' }}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      tick={{ fill: isDark ? '#94a3b8' : '#475569', fontSize: 11 }}
-                      axisLine={false}
-                      tickLine={false}
-                      tickFormatter={(v) => (v >= 1_000_000 ? `${Math.round(v / 1_000_000)}tr` : String(v))}
-                    />
-                    <Tooltip
-                      content={<ReportChartTooltip isDark={isDark} unit="VND" />}
-                      cursor={{ fill: isDark ? 'rgba(148,163,184,0.08)' : 'rgba(15,23,42,0.04)' }}
-                    />
-                    <Legend wrapperStyle={{ fontSize: 11, paddingTop: 8 }} />
-                    <Bar
-                      dataKey="previous"
-                      name={formatMonthLabelVN(prevMonth)}
-                      fill={isDark ? '#475569' : '#94a3b8'}
-                      radius={[4, 4, 0, 0]}
-                      maxBarSize={32}
-                    />
-                    <Bar
-                      dataKey="current"
-                      name={formatMonthLabelVN(selectedMonth)}
-                      fill="#0284c7"
-                      radius={[4, 4, 0, 0]}
-                      maxBarSize={32}
-                    />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Detailed Energy (3 Zones) & Water Summary Table */}
-      {reportConfig.sections.showEnergyWaterTable && (
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 print-break-inside-avoid">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                {sectionNumbers.energyTable}. Chi Tiết Tiêu Thụ Năng Lượng 3 Khu Vực &amp; Nước — {formatMonthLabelVN(selectedMonth)}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Tổng hợp từ {currentMetrics.powerCycles} chu kỳ điện 10 ngày ({currentMetrics.totalWorkDays} ngày làm việc · {currentMetrics.totalHours.toLocaleString('vi-VN')} giờ vận hành) và dữ liệu nước tháng
-              </p>
-            </div>
-            {reportConfig.includeFinancials && (
-              <div className="text-xs font-mono text-amber-600 dark:text-amber-400 font-semibold shrink-0 tabular-nums">
-                Tiết kiệm Solar (-{solarDiscountPct}%): {formatVND(currentMetrics.solarDiscountAmount)}
-              </div>
-            )}
-          </div>
-
-          <SmartHorizontalScroll>
-            <table className="w-full text-xs border-collapse min-w-[640px]">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300">
-                  <th className="py-2.5 px-3 text-left font-bold">Khu Vực / Nguồn Năng Lượng</th>
-                  <th className="py-2.5 px-3 text-right font-bold">Sản Lượng Tháng</th>
-                  <th className="py-2.5 px-3 text-right font-bold">Tỷ Trọng</th>
-                  <th className="py-2.5 px-3 text-right font-bold">Bình Quân (kWh/h)</th>
-                  <th className="py-2.5 px-3 text-right font-bold">So Tháng Trước</th>
-                  {reportConfig.includeFinancials && (
-                    <th className="py-2.5 px-3 text-right font-bold">Chi Phí Phân Bổ (VNĐ)</th>
-                  )}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {zoneRows.map((row) => {
-                  const delta = computeDeltaPct(row.kwh, row.prevKwh);
-                  return (
-                    <tr key={row.name}>
-                      <td className="py-2.5 px-3">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className="w-2.5 h-2.5 rounded-sm shrink-0"
-                            style={{ backgroundColor: row.color }}
-                          />
-                          <div>
-                            <div className="font-bold text-slate-900 dark:text-slate-100">{row.name}</div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">{row.subDesc}</div>
-                          </div>
-                        </div>
+                    <tr>
+                      <td className="py-2 px-3 font-semibold text-slate-900 dark:text-slate-100">
+                        Bảo trì định kỳ (PM) &amp; Giờ dừng máy
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                        {Math.round(row.kwh).toLocaleString('vi-VN')} kWh
+                      <td className="py-2 px-3 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                        {currentMetrics.plannedCount} PM / {currentMetrics.downtimeHours.toFixed(1)}h
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                        {row.sharePct.toFixed(1)}%
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                        {previousMetrics.plannedCount} PM / {previousMetrics.downtimeHours.toFixed(1)}h
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                        {row.kwhPerHour.toFixed(1)}
+                      <td className="py-2 px-3 text-right font-mono tabular-nums">
+                        {(() => {
+                          const d = computeDeltaPct(currentMetrics.downtimeHours, previousMetrics.downtimeHours);
+                          if (d === null) return <span className="text-slate-400">—</span>;
+                          return (
+                            <span className={d > 0 ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-emerald-700 dark:text-emerald-400 font-semibold'}>
+                              {d >= 0 ? '+' : ''}{d.toFixed(1)}%
+                            </span>
+                          );
+                        })()}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                        {delta === null ? (
+                      <td className="py-2 px-3">
+                        <span
+                          className={`font-semibold font-mono tabular-nums ${
+                            pmCompletionPct >= reportConfig.targets.pmCompletionPct
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                          }`}
+                        >
+                          PM {pmCompletionPct.toFixed(1)}%
+                        </span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {' · '}Sửa chữa: {currentMetrics.repairCount} lượt
+                        </span>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2 px-3 font-semibold text-slate-900 dark:text-slate-100">
+                        Tổng điện năng tiêu thụ (EVN + Solar)
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                        {Math.round(currentMetrics.totalEnergyKwh).toLocaleString('vi-VN')} kWh
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                        {Math.round(previousMetrics.totalEnergyKwh).toLocaleString('vi-VN')} kWh
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums">
+                        {energyDelta === null ? (
                           <span className="text-slate-400">—</span>
                         ) : (
-                          <span className={delta > 0 ? 'text-rose-500 font-semibold' : 'text-emerald-500 font-semibold'}>
-                            {delta >= 0 ? '+' : ''}{delta.toFixed(1)}%
+                          <span className={energyDelta > 0 ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-emerald-700 dark:text-emerald-400 font-semibold'}>
+                            {energyDelta >= 0 ? '+' : ''}{energyDelta.toFixed(1)}%
                           </span>
                         )}
                       </td>
-                      {reportConfig.includeFinancials && (
-                        <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
-                          {formatVND(row.cost)}
-                        </td>
-                      )}
+                      <td className="py-2 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                        Solar {currentMetrics.solarRatioPct.toFixed(1)}% (MT ≥{reportConfig.targets.solarRatioPct}%)
+                      </td>
                     </tr>
-                  );
-                })}
-
-                {/* Summary electricity + water rows */}
-                <tr className="bg-slate-50/90 dark:bg-slate-800/40 font-semibold">
-                  <td className="py-2.5 px-3 text-slate-900 dark:text-slate-100">
-                    Tổng Điện Nhà Máy (EVN: {Math.round(currentMetrics.totalEvnKwh).toLocaleString('vi-VN')} · Solar: {Math.round(currentMetrics.totalSolarKwh).toLocaleString('vi-VN')} kWh)
-                  </td>
-                  <td className="py-2.5 px-3 text-right font-mono font-extrabold tabular-nums text-slate-900 dark:text-slate-100">
-                    {Math.round(currentMetrics.totalEnergyKwh).toLocaleString('vi-VN')} kWh
-                  </td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums">100.0%</td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                    {currentMetrics.totalHours > 0
-                      ? (currentMetrics.totalEnergyKwh / currentMetrics.totalHours).toFixed(1)
-                      : '0.0'}
-                  </td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                    {energyDelta !== null ? (
-                      <span className={energyDelta > 0 ? 'text-rose-500' : 'text-emerald-500'}>
-                        {energyDelta >= 0 ? '+' : ''}{energyDelta.toFixed(1)}%
-                      </span>
-                    ) : (
-                      '—'
-                    )}
-                  </td>
-                  {reportConfig.includeFinancials && (
-                    <td className="py-2.5 px-3 text-right font-mono font-extrabold tabular-nums text-emerald-600 dark:text-emerald-400">
-                      {formatVND(currentMetrics.totalElectricityCost)}
-                    </td>
-                  )}
-                </tr>
-
-                <tr>
-                  <td className="py-2.5 px-3 text-slate-800 dark:text-slate-200">
-                    {reportConfig.includeFinancials
-                      ? `Nước Sạch (${formatVND(currentMetrics.waterVND)}) & Xử Lý Nước Thải (${formatVND(currentMetrics.sewageVND)})`
-                      : 'Nước Sạch & Hệ Thống Xử Lý Nước Thải'}
-                  </td>
-                  <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-cyan-600 dark:text-cyan-400">
-                    {currentMetrics.waterM3.toLocaleString('vi-VN')} m³
-                  </td>
-                  <td className="py-2.5 px-3 text-right font-mono text-slate-400">—</td>
-                  <td className="py-2.5 px-3 text-right font-mono text-slate-400">—</td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                    {waterDelta !== null ? (
-                      <span className={waterDelta > 0 ? 'text-rose-500 font-semibold' : 'text-emerald-500 font-semibold'}>
-                        {waterDelta >= 0 ? '+' : ''}{waterDelta.toFixed(1)}%
-                      </span>
-                    ) : (
-                      '—'
-                    )}
-                  </td>
-                  {reportConfig.includeFinancials && (
-                    <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-cyan-600 dark:text-cyan-400">
-                      {formatVND(currentMetrics.totalWaterCost)}
-                    </td>
-                  )}
-                </tr>
-              </tbody>
-            </table>
-          </SmartHorizontalScroll>
-        </div>
-      )}
-
-      {/* Maintenance, Tickets, Morning Checks & Safety Inspections */}
-      {(reportConfig.sections.showMaintenanceTickets || reportConfig.sections.showSafetyCompliance) && (
-        <div
-          className={`grid grid-cols-1 ${
-            reportConfig.sections.showMaintenanceTickets && reportConfig.sections.showSafetyCompliance
-              ? 'lg:grid-cols-2'
-              : ''
-          } gap-5 items-stretch print-break-inside-avoid`}
-        >
-          {/* Maintenance & Tickets */}
-          {reportConfig.sections.showMaintenanceTickets && (
-            <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
-              <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <Wrench className="w-4 h-4 text-blue-500 shrink-0" />
-                  <span>{sectionNumbers.maintenance}. Hiệu Suất Bảo Trì &amp; Sự Cố (Tickets)</span>
-                </h3>
-                <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                  {currentMetrics.monthTickets.length} ticket tháng · {currentMetrics.openTicketsAll.length} đang mở
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">BT Định Kỳ</div>
-                  <div className="text-lg font-extrabold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                    {currentMetrics.plannedCount}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Sửa Đột Xuất</div>
-                  <div className="text-lg font-extrabold font-mono tabular-nums text-amber-600 dark:text-amber-400 mt-0.5">
-                    {currentMetrics.repairCount}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">BT Quá Hạn</div>
-                  <div className={`text-lg font-extrabold font-mono tabular-nums mt-0.5 ${plantSnapshot.overduePlans.length > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                    {plantSnapshot.overduePlans.length}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Giờ Dừng Máy</div>
-                  <div className="text-lg font-extrabold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                    {currentMetrics.downtimeHours.toFixed(1)}h
-                  </div>
-                </div>
-              </div>
-
-              {/* Open / Critical Tickets list */}
-              <div className="space-y-2">
-                <div className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                  Tickets Trọng Điểm Trong Tháng / Đang Xử Lý
-                </div>
-                {currentMetrics.monthTickets.length === 0 && currentMetrics.openTicketsAll.length === 0 ? (
-                  <p className="text-xs text-slate-500 dark:text-slate-400 py-3">
-                    Không có sự cố tồn đọng hoặc ticket phát sinh trong kỳ báo cáo.
-                  </p>
-                ) : (
-                  <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                    {(currentMetrics.monthTickets.length > 0
-                      ? currentMetrics.monthTickets
-                      : currentMetrics.openTicketsAll
-                    )
-                      .slice(0, 5)
-                      .map((t) => (
-                        <div key={t.maTicket} className="px-3 py-2.5 flex items-center justify-between gap-3 text-xs">
-                          <div className="min-w-0">
-                            <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                              <span className="font-mono text-cyan-600 dark:text-cyan-400 mr-1.5">{t.maTicket}</span>
-                              {t.tieuDe}
-                            </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                              {t.nguoiPhuTrach} · {formatDateVN(t.ngayTao)} · Ưu tiên: {t.mucDoUuTien}
-                            </div>
-                          </div>
-                          <span
-                            className={`text-[11px] font-bold shrink-0 whitespace-nowrap ${
-                              t.trangThai === 'Hoàn thành'
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : t.mucDoUuTien === 'Khẩn cấp'
-                                ? 'text-rose-600 dark:text-rose-400'
-                                : 'text-amber-600 dark:text-amber-400'
-                            }`}
-                          >
-                            {t.trangThai}
+                    <tr>
+                      <td className="py-2 px-3 font-semibold text-slate-900 dark:text-slate-100">
+                        Sản lượng nước sạch &amp; xử lý nước thải
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                        {currentMetrics.waterM3.toLocaleString('vi-VN')} m³
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                        {previousMetrics.waterM3.toLocaleString('vi-VN')} m³
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums">
+                        {waterDelta === null ? (
+                          <span className="text-slate-400">—</span>
+                        ) : (
+                          <span className={waterDelta > 0 ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-emerald-700 dark:text-emerald-400 font-semibold'}>
+                            {waterDelta >= 0 ? '+' : ''}{waterDelta.toFixed(1)}%
                           </span>
-                        </div>
-                      ))}
-                  </div>
-                )}
-              </div>
-            </div>
+                        )}
+                      </td>
+                      <td className="py-2 px-3 text-slate-600 dark:text-slate-300 font-mono tabular-nums">
+                        {reportConfig.includeFinancials
+                          ? formatVND(currentMetrics.totalWaterCost)
+                          : 'Cấp nước & XLNT'}
+                      </td>
+                    </tr>
+                    {reportConfig.includeFinancials && (
+                      <>
+                        <tr>
+                          <td className="py-2 px-3 font-semibold text-slate-900 dark:text-slate-100">
+                            Chi phí bảo trì, sửa chữa &amp; vật tư
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                            {formatVND(currentMetrics.maintenanceCostVND)}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                            {formatVND(previousMetrics.maintenanceCostVND)}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums">
+                            {(() => {
+                              const d = computeDeltaPct(currentMetrics.maintenanceCostVND, previousMetrics.maintenanceCostVND);
+                              if (d === null) return <span className="text-slate-400">—</span>;
+                              return (
+                                <span className={d > 0 ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-emerald-700 dark:text-emerald-400 font-semibold'}>
+                                  {d >= 0 ? '+' : ''}{d.toFixed(1)}%
+                                </span>
+                              );
+                            })()}
+                          </td>
+                          <td className="py-2 px-3 text-slate-600 dark:text-slate-300">
+                            {currentMetrics.monthCosts.length} chứng từ phát sinh
+                          </td>
+                        </tr>
+                        <tr className="bg-slate-50/90 dark:bg-slate-800/40 font-bold">
+                          <td className="py-2.5 px-3 text-slate-900 dark:text-slate-100">
+                            Tổng Chi Phí Vận Hành Hạ Tầng (OPEX)
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-sky-800 dark:text-sky-400">
+                            {formatVND(currentMetrics.totalOpexVND)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                            {formatVND(previousMetrics.totalOpexVND)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                            {opexDelta === null ? (
+                              <span className="text-slate-400">—</span>
+                            ) : (
+                              <span className={opexDelta > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}>
+                                {opexDelta >= 0 ? '+' : ''}{opexDelta.toFixed(1)}%
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono tabular-nums text-amber-700 dark:text-amber-400">
+                            Tiết kiệm Solar (-{solarDiscountPct}%): {formatCompactMillions(currentMetrics.solarDiscountAmount)}
+                          </td>
+                        </tr>
+                      </>
+                    )}
+                  </tbody>
+                </table>
+              </SmartHorizontalScroll>
+            </section>
           )}
 
-          {/* Safety Inspections, Morning Area Checks & HSE */}
-          {reportConfig.sections.showSafetyCompliance && (
-            <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
-              <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0" />
-                  <span>{sectionNumbers.safety}. An Toàn HSE, Kiểm Định &amp; Kiểm Tra Đầu Ngày</span>
-                </h3>
-                <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                  {plantSnapshot.inspectionAlertItems.length} cảnh báo kiểm định
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
-                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Kiểm Tra Đầu Ngày</div>
-                  <div className="text-lg font-extrabold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                    {currentMetrics.morningCompleted}/{currentMetrics.monthMorningChecks.length}
+          {/* ===============================================================
+              SECTION II: 6-PILLAR FACTORY INFRASTRUCTURE HEALTH MATRIX
+             =============================================================== */}
+          {reportConfig.sections.showInfrastructureHealth && (
+            <section className="px-6 sm:px-8 lg:px-10 py-6 space-y-4 print-break-inside-avoid">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-sky-700 dark:text-sky-400">
+                    Phần {toRomanNumeral(sectionNumbers.infraHealth)}
                   </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Phát Hiện Bất Thường</div>
-                  <div className={`text-lg font-extrabold font-mono tabular-nums mt-0.5 ${currentMetrics.morningIssues > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                    {currentMetrics.morningIssues}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60 col-span-2 sm:col-span-1">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">KĐ Quá Hạn / Sắp Hạn</div>
-                  <div className={`text-lg font-extrabold font-mono tabular-nums mt-0.5 ${plantSnapshot.inspectionAlertItems.length > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                    {plantSnapshot.inspectionAlertItems.length}
-                  </div>
-                </div>
-              </div>
-
-              {hseSummary.fireSafetyNote.trim() && (
-                <div className="text-xs text-slate-600 dark:text-slate-300 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
-                  <strong className="text-slate-800 dark:text-slate-100">PCCC &amp; Môi trường:</strong>{' '}
-                  {hseSummary.fireSafetyNote}
-                </div>
-              )}
-
-              <div className="space-y-2">
-                <div className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                  Hồ Sơ Kiểm Định / Hiệu Chuẩn Cần Chú Ý
-                </div>
-                {plantSnapshot.inspectionAlertItems.length === 0 ? (
-                  <p className="text-xs text-emerald-600 dark:text-emerald-400 py-3">
-                    Tất cả hồ sơ kiểm định an toàn &amp; hiệu chuẩn thiết bị đều đang còn hạn hợp lệ.
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 mt-0.5 flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-sky-700 dark:text-sky-400 shrink-0" />
+                    <span>Ma Trận Tình Trạng 6 Hệ Thống Cơ Sở Hạ Tầng Trọng Yếu</span>
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Tổng hợp tự động từ danh mục thiết bị, kế hoạch PM, sự cố Tickets &amp; Kiểm định an toàn (chỉnh sửa trực tiếp ghi chú khi cần)
                   </p>
-                ) : (
-                  <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                    {plantSnapshot.inspectionAlertItems.slice(0, 5).map((item) => (
-                      <div key={item.id} className="px-3 py-2.5 flex items-center justify-between gap-3 text-xs">
-                        <div className="min-w-0">
-                          <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                            {item.tenThietBi}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {item.phanLoai} · Hết hạn: <span className="font-mono">{formatDateVN(item.ngayHetHan)}</span>
-                          </div>
-                        </div>
-                        <span
-                          className={`text-[11px] font-bold shrink-0 whitespace-nowrap ${
-                            item.computedStatus === 'Quá hạn'
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : 'text-amber-600 dark:text-amber-400'
-                          }`}
-                        >
-                          {item.computedStatus}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Projects Portfolio, Inventory & Pending Board Purchase Approvals */}
-      {(reportConfig.sections.showProjects || reportConfig.sections.showInventoryPurchases) && (
-        <div
-          className={`grid grid-cols-1 ${
-            reportConfig.sections.showProjects && reportConfig.sections.showInventoryPurchases
-              ? 'lg:grid-cols-2'
-              : ''
-          } gap-5 items-stretch print-break-inside-avoid`}
-        >
-          {/* Active Projects */}
-          {reportConfig.sections.showProjects && (
-            <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
-              <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <FolderKanban className="w-4 h-4 text-indigo-500 shrink-0" />
-                  <span>{sectionNumbers.projects}. Tiến Độ Dự Án Hạ Tầng &amp; Cải Tạo</span>
-                </h3>
-                <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                  {plantSnapshot.activeProjects.length} đang chạy · {plantSnapshot.completedProjects.length} hoàn thành
-                </span>
-              </div>
-
-              {reportConfig.includeFinancials && (
-                <div className="grid grid-cols-2 gap-2.5 text-xs">
-                  <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60">
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">Tổng Ngân Sách Dự Án</div>
-                    <div className="text-base font-extrabold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                      {formatVND(plantSnapshot.totalProjectBudget)}
-                    </div>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60">
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">Đã Giải Ngân / Thực Chi</div>
-                    <div className="text-base font-extrabold font-mono tabular-nums text-indigo-600 dark:text-indigo-400 mt-0.5">
-                      {formatVND(plantSnapshot.totalProjectActual)}
-                    </div>
-                  </div>
                 </div>
-              )}
+                <button
+                  type="button"
+                  onClick={handleRefreshInfraFromLive}
+                  className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                  <span>Đồng Bộ Số Liệu Thực Tế</span>
+                </button>
+              </div>
 
-              {projects.length === 0 ? (
-                <p className="text-xs text-slate-500 dark:text-slate-400">Chưa có dự án nào được ghi nhận.</p>
-              ) : (
-                <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                  {projects.slice(0, 5).map((proj) => {
-                    const progress = calculateProjectProgress(proj);
-                    return (
-                      <div key={proj.id} className="px-3 py-2.5 space-y-1.5 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                            <span className="font-mono text-indigo-600 dark:text-indigo-400 mr-1.5">{proj.maDuAn}</span>
-                            {proj.tenDuAn}
-                          </span>
-                          <span className="font-mono font-bold tabular-nums text-slate-700 dark:text-slate-300 shrink-0">
-                            {progress}%
-                          </span>
-                        </div>
-                        <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-indigo-500"
-                            style={{ width: `${progress}%` }}
-                          />
-                        </div>
-                        <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                          <span>{proj.trangThai} · PM: {proj.quanLyDuAn}</span>
-                          {reportConfig.includeFinancials && (
-                            <span className="font-mono tabular-nums">
-                              {formatCompactMillions(proj.chiPhiThucTe)} / {formatCompactMillions(proj.nganSachDuKien)}
+              <SmartHorizontalScroll>
+                <table className="w-full text-xs border-collapse min-w-[740px]">
+                  <thead>
+                    <tr className="border-y border-slate-200 dark:border-slate-800 text-[11px] uppercase tracking-wider">
+                      <th className="py-2.5 px-3 text-left font-bold w-[28%]">Hệ Thống Hạ Tầng Nhà Máy</th>
+                      <th className="py-2.5 px-3 text-left font-bold w-[15%]">Đánh Giá</th>
+                      <th className="py-2.5 px-3 text-left font-bold w-[28%]">Tình Trạng Vận Hành / Độ Sẵn Sàng</th>
+                      <th className="py-2.5 px-3 text-left font-bold w-[29%]">Hành Động &amp; Khuyến Nghị</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
+                    {infrastructureSystems.map((sys) => {
+                      const statusTone =
+                        sys.status === 'Cảnh báo'
+                          ? 'text-rose-700 dark:text-rose-400'
+                          : sys.status === 'Cần theo dõi'
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : 'text-emerald-700 dark:text-emerald-400';
+
+                      const dotTone =
+                        sys.status === 'Cảnh báo'
+                          ? 'bg-rose-600'
+                          : sys.status === 'Cần theo dõi'
+                          ? 'bg-amber-500'
+                          : 'bg-emerald-600';
+
+                      return (
+                        <tr key={sys.systemKey}>
+                          <td className="py-2.5 px-3 font-semibold text-slate-900 dark:text-slate-100 align-top">
+                            {sys.systemName}
+                          </td>
+                          <td className="py-2.5 px-3 align-top">
+                            <div className="no-print flex items-center gap-1.5">
+                              <span className={`w-2 h-2 rounded-full shrink-0 ${dotTone}`} aria-hidden="true" />
+                              <select
+                                value={sys.status}
+                                onChange={(e) =>
+                                  handleUpdateInfraRow(sys.systemKey, {
+                                    status: e.target.value as InfrastructureSystemStatus,
+                                  })
+                                }
+                                aria-label={`Đánh giá ${sys.systemName}`}
+                                className={`w-full px-1.5 py-1 rounded-md bg-transparent hover:bg-slate-50 dark:hover:bg-slate-800 border border-transparent hover:border-slate-300 dark:hover:border-slate-700 text-xs font-bold cursor-pointer ${statusTone}`}
+                              >
+                                <option value="Ổn định">Ổn định</option>
+                                <option value="Cần theo dõi">Cần theo dõi</option>
+                                <option value="Cảnh báo">Cảnh báo</option>
+                              </select>
+                            </div>
+                            <span className={`hidden print:inline-flex items-center gap-1.5 font-bold ${statusTone}`}>
+                              <span>●</span>
+                              <span>{sys.status}</span>
                             </span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+                          </td>
+                          <td className="py-2.5 px-3 align-top">
+                            <input
+                              type="text"
+                              value={sys.availabilityNote}
+                              onChange={(e) =>
+                                handleUpdateInfraRow(sys.systemKey, {
+                                  availabilityNote: e.target.value,
+                                })
+                              }
+                              className="no-print w-full px-2 py-1 rounded-md bg-transparent hover:bg-slate-50 dark:hover:bg-slate-800/70 focus:bg-white dark:focus:bg-slate-800 border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-sky-500 text-slate-800 dark:text-slate-200 text-xs transition"
+                            />
+                            <span className="hidden print:inline text-slate-800">
+                              {sys.availabilityNote}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 align-top">
+                            <input
+                              type="text"
+                              value={sys.actionNote}
+                              onChange={(e) =>
+                                handleUpdateInfraRow(sys.systemKey, {
+                                  actionNote: e.target.value,
+                                })
+                              }
+                              className="no-print w-full px-2 py-1 rounded-md bg-transparent hover:bg-slate-50 dark:hover:bg-slate-800/70 focus:bg-white dark:focus:bg-slate-800 border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-sky-500 text-slate-800 dark:text-slate-200 text-xs transition"
+                            />
+                            <span className="hidden print:inline text-slate-800">
+                              {sys.actionNote}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </SmartHorizontalScroll>
+            </section>
           )}
 
-          {/* Inventory & Pending Purchase Requests */}
-          {reportConfig.sections.showInventoryPurchases && (
-            <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
-              <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <Package className="w-4 h-4 text-purple-500 shrink-0" />
-                  <span>{sectionNumbers.inventory}. Kho Phụ Tùng &amp; Đề Xuất Mua Sắm Chờ Duyệt</span>
-                </h3>
+          {/* ===============================================================
+              SECTION III: VISUAL ANALYTICS (6-MONTH ENERGY & OPEX)
+             =============================================================== */}
+          {reportConfig.sections.showCharts && (
+            <section className="px-6 sm:px-8 lg:px-10 py-6 space-y-5 print-break-inside-avoid">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-sky-700 dark:text-sky-400">
+                    Phần {toRomanNumeral(sectionNumbers.charts)}
+                  </div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                    {reportConfig.includeFinancials
+                      ? 'Phân Tích Xu Hướng Năng Lượng 6 Tháng & Đối Chiếu OPEX'
+                      : 'Phân Tích Xu Hướng Tiêu Thụ Điện Năng 6 Tháng Theo Khu Vực'}
+                  </h2>
+                </div>
                 <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                  {plantSnapshot.pendingPurchases.length} phiếu chờ duyệt
+                  {sixMonthEnergyTrend[0]?.label} — {sixMonthEnergyTrend[sixMonthEnergyTrend.length - 1]?.label}
                 </span>
               </div>
 
               <div
-                className={`grid ${
-                  reportConfig.includeFinancials ? 'grid-cols-3' : 'grid-cols-2'
-                } gap-2.5 text-xs`}
+                className={`grid grid-cols-1 ${
+                  reportConfig.includeFinancials
+                    ? 'lg:grid-cols-2 lg:divide-x divide-y lg:divide-y-0 divide-slate-200 dark:divide-slate-800'
+                    : ''
+                } border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden`}
               >
+                {/* Chart 1: 6-Month Energy Trend by Zone */}
+                <div className="p-4 sm:p-5 flex flex-col justify-between gap-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                        A. Cơ Cấu Phụ Tải Điện 6 Tháng (kWh)
+                      </h3>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Phân bổ Production · Utility · Office
+                      </p>
+                    </div>
+                    <span className="text-xs font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums shrink-0">
+                      {Math.round(currentMetrics.totalEnergyKwh).toLocaleString('vi-VN')} kWh
+                    </span>
+                  </div>
+
+                  <div className="h-[250px] w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={sixMonthEnergyTrend} margin={{ top: 8, right: 10, left: 0, bottom: 0 }}>
+                        <CartesianGrid
+                          strokeDasharray="3 3"
+                          stroke={isDark ? '#253247' : '#e2e8f0'}
+                          vertical={false}
+                        />
+                        <XAxis
+                          dataKey="label"
+                          tick={{ fill: isDark ? '#94a3b8' : '#475569', fontSize: 11 }}
+                          axisLine={{ stroke: isDark ? '#334155' : '#cbd5e1' }}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          tick={{ fill: isDark ? '#94a3b8' : '#475569', fontSize: 11 }}
+                          axisLine={false}
+                          tickLine={false}
+                          tickFormatter={(v) => (v >= 1000 ? `${Math.round(v / 1000)}k` : String(v))}
+                        />
+                        <Tooltip
+                          content={<ReportChartTooltip isDark={isDark} unit="kWh" />}
+                          cursor={{ fill: isDark ? 'rgba(148,163,184,0.08)' : 'rgba(15,23,42,0.04)' }}
+                        />
+                        <Legend wrapperStyle={{ fontSize: 11, paddingTop: 8 }} />
+                        <Bar dataKey="Utility" stackId="zone" fill="#0284c7" radius={[0, 0, 0, 0]} maxBarSize={38} />
+                        <Bar dataKey="Production" stackId="zone" fill="#1e3a8a" radius={[0, 0, 0, 0]} maxBarSize={38} />
+                        <Bar dataKey="Office" stackId="zone" fill="#64748b" radius={[3, 3, 0, 0]} maxBarSize={38} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+
+                {/* Chart 2: Monthly OPEX Breakdown vs Previous Month */}
                 {reportConfig.includeFinancials && (
-                  <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60">
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">Giá Trị Tồn Kho</div>
-                    <div className="text-base font-extrabold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                      {formatCompactMillions(plantSnapshot.totalInventoryValue)}
+                  <div className="p-4 sm:p-5 flex flex-col justify-between gap-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                          B. Đối Chiếu Cơ Cấu Chi Phí OPEX (VNĐ)
+                        </h3>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {formatMonthLabelVN(selectedMonth)} vs {formatMonthLabelVN(prevMonth)} · Solar giảm {solarDiscountPct}%
+                        </p>
+                      </div>
+                      <span className="text-xs font-mono font-bold text-sky-800 dark:text-sky-400 tabular-nums shrink-0">
+                        {formatVND(currentMetrics.totalOpexVND)}
+                      </span>
+                    </div>
+
+                    <div className="h-[250px] w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={costComparisonData} margin={{ top: 8, right: 10, left: 4, bottom: 0 }}>
+                          <CartesianGrid
+                            strokeDasharray="3 3"
+                            stroke={isDark ? '#253247' : '#e2e8f0'}
+                            vertical={false}
+                          />
+                          <XAxis
+                            dataKey="name"
+                            tick={{ fill: isDark ? '#94a3b8' : '#475569', fontSize: 11 }}
+                            axisLine={{ stroke: isDark ? '#334155' : '#cbd5e1' }}
+                            tickLine={false}
+                          />
+                          <YAxis
+                            tick={{ fill: isDark ? '#94a3b8' : '#475569', fontSize: 11 }}
+                            axisLine={false}
+                            tickLine={false}
+                            tickFormatter={(v) => (v >= 1_000_000 ? `${Math.round(v / 1_000_000)}tr` : String(v))}
+                          />
+                          <Tooltip
+                            content={<ReportChartTooltip isDark={isDark} unit="VND" />}
+                            cursor={{ fill: isDark ? 'rgba(148,163,184,0.08)' : 'rgba(15,23,42,0.04)' }}
+                          />
+                          <Legend wrapperStyle={{ fontSize: 11, paddingTop: 8 }} />
+                          <Bar
+                            dataKey="previous"
+                            name={formatMonthLabelVN(prevMonth)}
+                            fill={isDark ? '#475569' : '#94a3b8'}
+                            radius={[3, 3, 0, 0]}
+                            maxBarSize={30}
+                          />
+                          <Bar
+                            dataKey="current"
+                            name={formatMonthLabelVN(selectedMonth)}
+                            fill="#0369a1"
+                            radius={[3, 3, 0, 0]}
+                            maxBarSize={30}
+                          />
+                        </BarChart>
+                      </ResponsiveContainer>
                     </div>
                   </div>
                 )}
-                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Dưới Tồn Tối Thiểu</div>
-                  <div className={`text-base font-extrabold font-mono tabular-nums mt-0.5 ${plantSnapshot.lowStockParts.length > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                    {plantSnapshot.lowStockParts.length} mã
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {reportConfig.includeFinancials ? 'Dự Toán Chờ Duyệt' : 'Phiếu Chờ Duyệt'}
-                  </div>
-                  <div className="text-base font-extrabold font-mono tabular-nums text-amber-600 dark:text-amber-400 mt-0.5">
-                    {reportConfig.includeFinancials
-                      ? formatCompactMillions(plantSnapshot.pendingPurchasesValue)
-                      : `${plantSnapshot.pendingPurchases.length} phiếu`}
-                  </div>
-                </div>
               </div>
+            </section>
+          )}
 
-              <div className="space-y-2">
-                <div className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                  Danh Sách Đề Xuất Mua Vật Tư / Dụng Cụ Trình Duyệt
-                </div>
-                {plantSnapshot.pendingPurchases.length === 0 ? (
-                  <p className="text-xs text-slate-500 dark:text-slate-400 py-3">
-                    Không có phiếu đề xuất mua sắm nào đang chờ phê duyệt.
+          {/* ===============================================================
+              SECTION IV: DETAILED ENERGY (3 ZONES) & WATER TABLE
+             =============================================================== */}
+          {reportConfig.sections.showEnergyWaterTable && (
+            <section className="px-6 sm:px-8 lg:px-10 py-6 space-y-4 print-break-inside-avoid">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-sky-700 dark:text-sky-400">
+                    Phần {toRomanNumeral(sectionNumbers.energyTable)}
+                  </div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                    Chi Tiết Tiêu Thụ Năng Lượng 3 Khu Vực &amp; Nước — {formatMonthLabelVN(selectedMonth)}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Tổng hợp từ {currentMetrics.powerCycles} chu kỳ điện 10 ngày ({currentMetrics.totalWorkDays} ngày làm việc · {currentMetrics.totalHours.toLocaleString('vi-VN')} giờ vận hành)
                   </p>
-                ) : (
-                  <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                    {plantSnapshot.pendingPurchases.slice(0, 5).map((req) => {
-                      const estTotal = (Number(req.soLuong) || 0) * (Number(req.donGiaDuKien) || 0);
-                      return (
-                        <div key={req.id} className="px-3 py-2.5 flex items-center justify-between gap-3 text-xs">
-                          <div className="min-w-0">
-                            <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                              <span className="font-mono text-purple-600 dark:text-purple-400 mr-1.5">{req.maPhieu}</span>
-                              {req.tenMatHang}
-                            </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                              SL: {req.soLuong} {req.donViTinh} · Người đề xuất: {req.nguoiYeuCau} · Mức: {req.mucDoUuTien}
-                            </div>
-                          </div>
-                          {reportConfig.includeFinancials && (
-                            <span className="font-mono font-bold tabular-nums text-slate-800 dark:text-slate-200 shrink-0">
-                              {estTotal > 0 ? formatVND(estTotal) : 'Chờ báo giá'}
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })}
+                </div>
+                {reportConfig.includeFinancials && (
+                  <div className="text-xs font-mono text-amber-700 dark:text-amber-400 font-semibold shrink-0 tabular-nums">
+                    Tiết kiệm Solar (-{solarDiscountPct}%): {formatVND(currentMetrics.solarDiscountAmount)}
                   </div>
                 )}
               </div>
-            </div>
+
+              <SmartHorizontalScroll>
+                <table className="w-full text-xs border-collapse min-w-[660px]">
+                  <thead>
+                    <tr className="border-y border-slate-200 dark:border-slate-800 text-[11px] uppercase tracking-wider">
+                      <th className="py-2.5 px-3 text-left font-bold">Khu Vực / Nguồn Năng Lượng</th>
+                      <th className="py-2.5 px-3 text-right font-bold">Sản Lượng Tháng</th>
+                      <th className="py-2.5 px-3 text-right font-bold">Tỷ Trọng</th>
+                      <th className="py-2.5 px-3 text-right font-bold">Bình Quân (kWh/h)</th>
+                      <th className="py-2.5 px-3 text-right font-bold">So Tháng Trước</th>
+                      {reportConfig.includeFinancials && (
+                        <th className="py-2.5 px-3 text-right font-bold">Chi Phí Phân Bổ (VNĐ)</th>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
+                    {zoneRows.map((row) => {
+                      const delta = computeDeltaPct(row.kwh, row.prevKwh);
+                      return (
+                        <tr key={row.name}>
+                          <td className="py-2.5 px-3">
+                            <div className="flex items-start gap-2.5">
+                              <span
+                                className="w-2.5 h-2.5 rounded-xs shrink-0 mt-1"
+                                style={{ backgroundColor: row.color }}
+                              />
+                              <div>
+                                <div className="font-bold text-slate-900 dark:text-slate-100">{row.name}</div>
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400">{row.subDesc}</div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                            {Math.round(row.kwh).toLocaleString('vi-VN')} kWh
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                            <div className="inline-flex items-center justify-end gap-2">
+                              <span className="hidden sm:inline-block w-12 h-1.5 bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                                <span
+                                  className="block h-full"
+                                  style={{
+                                    width: `${Math.min(100, Math.max(0, row.sharePct))}%`,
+                                    backgroundColor: row.color,
+                                  }}
+                                />
+                              </span>
+                              <span>{row.sharePct.toFixed(1)}%</span>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                            {row.kwhPerHour.toFixed(1)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                            {delta === null ? (
+                              <span className="text-slate-400">—</span>
+                            ) : (
+                              <span className={delta > 0 ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-emerald-700 dark:text-emerald-400 font-semibold'}>
+                                {delta >= 0 ? '+' : ''}{delta.toFixed(1)}%
+                              </span>
+                            )}
+                          </td>
+                          {reportConfig.includeFinancials && (
+                            <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                              {formatVND(row.cost)}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+
+                    <tr className="bg-slate-50/90 dark:bg-slate-800/45 font-bold border-t-2 border-slate-300 dark:border-slate-700">
+                      <td className="py-2.5 px-3 text-slate-900 dark:text-slate-100">
+                        Tổng Điện Nhà Máy{' '}
+                        <span className="font-normal text-slate-500 dark:text-slate-400 font-mono">
+                          (EVN: {Math.round(currentMetrics.totalEvnKwh).toLocaleString('vi-VN')} · Solar: {Math.round(currentMetrics.totalSolarKwh).toLocaleString('vi-VN')} kWh)
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                        {Math.round(currentMetrics.totalEnergyKwh).toLocaleString('vi-VN')} kWh
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">100.0%</td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {currentMetrics.totalHours > 0
+                          ? (currentMetrics.totalEnergyKwh / currentMetrics.totalHours).toFixed(1)
+                          : '0.0'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {energyDelta !== null ? (
+                          <span className={energyDelta > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}>
+                            {energyDelta >= 0 ? '+' : ''}{energyDelta.toFixed(1)}%
+                          </span>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      {reportConfig.includeFinancials && (
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-sky-800 dark:text-sky-400">
+                          {formatVND(currentMetrics.totalElectricityCost)}
+                        </td>
+                      )}
+                    </tr>
+
+                    <tr>
+                      <td className="py-2.5 px-3 text-slate-800 dark:text-slate-200">
+                        <span className="font-semibold">Nước Sạch &amp; Xử Lý Nước Thải</span>
+                        {reportConfig.includeFinancials && (
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 ml-2 font-mono">
+                            (Nước cấp: {formatVND(currentMetrics.waterVND)} · XLNT: {formatVND(currentMetrics.sewageVND)})
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-cyan-700 dark:text-cyan-400">
+                        {currentMetrics.waterM3.toLocaleString('vi-VN')} m³
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-slate-400">—</td>
+                      <td className="py-2.5 px-3 text-right font-mono text-slate-400">—</td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {waterDelta !== null ? (
+                          <span className={waterDelta > 0 ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-emerald-700 dark:text-emerald-400 font-semibold'}>
+                            {waterDelta >= 0 ? '+' : ''}{waterDelta.toFixed(1)}%
+                          </span>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      {reportConfig.includeFinancials && (
+                        <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-cyan-700 dark:text-cyan-400">
+                          {formatVND(currentMetrics.totalWaterCost)}
+                        </td>
+                      )}
+                    </tr>
+                  </tbody>
+                </table>
+              </SmartHorizontalScroll>
+            </section>
+          )}
+
+          {/* ===============================================================
+              SECTION V: MAINTENANCE, TICKETS & HSE / SAFETY COMPLIANCE
+             =============================================================== */}
+          {(reportConfig.sections.showMaintenanceTickets || reportConfig.sections.showSafetyCompliance) && (
+            <section className="px-6 sm:px-8 lg:px-10 py-6 space-y-5 print-break-inside-avoid">
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-sky-700 dark:text-sky-400">
+                  Phần {toRomanNumeral(sectionNumbers.maintSafety)}
+                </div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                  Hiệu Suất Bảo Trì, Sự Cố (Tickets) &amp; Tuân Thủ An Toàn HSE
+                </h2>
+              </div>
+
+              <div
+                className={`grid grid-cols-1 ${
+                  reportConfig.sections.showMaintenanceTickets && reportConfig.sections.showSafetyCompliance
+                    ? 'lg:grid-cols-2 lg:divide-x divide-y lg:divide-y-0 divide-slate-200 dark:divide-slate-800'
+                    : ''
+                } border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden`}
+              >
+                {/* Left Column: Maintenance & Tickets */}
+                {reportConfig.sections.showMaintenanceTickets && (
+                  <div className="p-4 sm:p-5 space-y-4">
+                    <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                        <Wrench className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                        <span>Bảo Trì &amp; Sự Cố (Tickets)</span>
+                      </h3>
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                        {currentMetrics.monthTickets.length} trong tháng · {currentMetrics.openTicketsAll.length} đang mở
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-4 divide-x divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg text-center">
+                      <div className="py-2 px-1.5">
+                        <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">BT Định Kỳ</div>
+                        <div className="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                          {currentMetrics.plannedCount}
+                        </div>
+                      </div>
+                      <div className="py-2 px-1.5">
+                        <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Sửa Đột Xuất</div>
+                        <div className="text-base font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400 mt-0.5">
+                          {currentMetrics.repairCount}
+                        </div>
+                      </div>
+                      <div className="py-2 px-1.5">
+                        <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">BT Quá Hạn</div>
+                        <div className={`text-base font-bold font-mono tabular-nums mt-0.5 ${plantSnapshot.overduePlans.length > 0 ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                          {plantSnapshot.overduePlans.length}
+                        </div>
+                      </div>
+                      <div className="py-2 px-1.5">
+                        <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Dừng Máy</div>
+                        <div className="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                          {currentMetrics.downtimeHours.toFixed(1)}h
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                        Tickets Trọng Điểm Trong Tháng / Đang Xử Lý
+                      </div>
+                      {currentMetrics.monthTickets.length === 0 && currentMetrics.openTicketsAll.length === 0 ? (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
+                          Không có sự cố tồn đọng hoặc ticket phát sinh trong kỳ báo cáo.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80 border-t border-slate-200 dark:border-slate-800">
+                          {(currentMetrics.monthTickets.length > 0
+                            ? currentMetrics.monthTickets
+                            : currentMetrics.openTicketsAll
+                          )
+                            .slice(0, 5)
+                            .map((t) => (
+                              <div key={t.maTicket} className="py-2.5 flex items-start justify-between gap-3 text-xs">
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                    <span className="font-mono text-sky-700 dark:text-sky-400 mr-1.5">{t.maTicket}</span>
+                                    {t.tieuDe}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                    {t.nguoiPhuTrach} · {formatDateVN(t.ngayTao)} · Ưu tiên: {t.mucDoUuTien}
+                                  </div>
+                                </div>
+                                <span
+                                  className={`text-[11px] font-bold shrink-0 whitespace-nowrap ${
+                                    t.trangThai === 'Hoàn thành'
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : t.mucDoUuTien === 'Khẩn cấp'
+                                      ? 'text-rose-700 dark:text-rose-400'
+                                      : 'text-amber-700 dark:text-amber-400'
+                                  }`}
+                                >
+                                  {t.trangThai}
+                                </span>
+                              </div>
+                            ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Right Column: HSE, Inspections & Morning Area Checks */}
+                {reportConfig.sections.showSafetyCompliance && (
+                  <div className="p-4 sm:p-5 space-y-4">
+                    <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                        <ShieldAlert className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <span>An Toàn HSE, Kiểm Định &amp; KTĐN</span>
+                      </h3>
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                        {plantSnapshot.inspectionAlertItems.length} cảnh báo kiểm định
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg text-center">
+                      <div className="py-2 px-1.5">
+                        <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">KT Đầu Ngày</div>
+                        <div className="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                          {currentMetrics.morningCompleted}/{currentMetrics.monthMorningChecks.length}
+                        </div>
+                      </div>
+                      <div className="py-2 px-1.5">
+                        <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Bất Thường</div>
+                        <div className={`text-base font-bold font-mono tabular-nums mt-0.5 ${currentMetrics.morningIssues > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                          {currentMetrics.morningIssues}
+                        </div>
+                      </div>
+                      <div className="py-2 px-1.5">
+                        <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">KĐ Cảnh Báo</div>
+                        <div className={`text-base font-bold font-mono tabular-nums mt-0.5 ${plantSnapshot.inspectionAlertItems.length > 0 ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                          {plantSnapshot.inspectionAlertItems.length}
+                        </div>
+                      </div>
+                    </div>
+
+                    {hseSummary.fireSafetyNote.trim() && (
+                      <div className="text-xs text-slate-700 dark:text-slate-300 py-2 border-y border-slate-200/80 dark:border-slate-800/80">
+                        <strong className="text-slate-900 dark:text-slate-100">PCCC &amp; Môi trường:</strong>{' '}
+                        {hseSummary.fireSafetyNote}
+                      </div>
+                    )}
+
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                        Hồ Sơ Kiểm Định / Hiệu Chuẩn Cần Chú Ý
+                      </div>
+                      {plantSnapshot.inspectionAlertItems.length === 0 ? (
+                        <p className="text-xs text-emerald-700 dark:text-emerald-400 py-2">
+                          Tất cả hồ sơ kiểm định an toàn &amp; hiệu chuẩn thiết bị đều đang còn hạn hợp lệ.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80 border-t border-slate-200 dark:border-slate-800">
+                          {plantSnapshot.inspectionAlertItems.slice(0, 5).map((item) => (
+                            <div key={item.id} className="py-2.5 flex items-start justify-between gap-3 text-xs">
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                  {item.tenThietBi}
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                  {item.phanLoai} · Hết hạn: <span className="font-mono tabular-nums">{formatDateVN(item.ngayHetHan)}</span>
+                                </div>
+                              </div>
+                              <span
+                                className={`text-[11px] font-bold shrink-0 whitespace-nowrap ${
+                                  item.computedStatus === 'Quá hạn'
+                                    ? 'text-rose-700 dark:text-rose-400'
+                                    : 'text-amber-700 dark:text-amber-400'
+                                }`}
+                              >
+                                {item.computedStatus}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          {/* ===============================================================
+              SECTION VI: PROJECTS PORTFOLIO, INVENTORY & PENDING APPROVALS
+             =============================================================== */}
+          {(reportConfig.sections.showProjects || reportConfig.sections.showInventoryPurchases) && (
+            <section className="px-6 sm:px-8 lg:px-10 py-6 space-y-5 print-break-inside-avoid">
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-sky-700 dark:text-sky-400">
+                  Phần {toRomanNumeral(sectionNumbers.projectsInv)}
+                </div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                  Tiến Độ Dự Án Hạ Tầng, Kho Phụ Tùng &amp; Đề Xuất Mua Sắm Trình Duyệt
+                </h2>
+              </div>
+
+              <div
+                className={`grid grid-cols-1 ${
+                  reportConfig.sections.showProjects && reportConfig.sections.showInventoryPurchases
+                    ? 'lg:grid-cols-2 lg:divide-x divide-y lg:divide-y-0 divide-slate-200 dark:divide-slate-800'
+                    : ''
+                } border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden`}
+              >
+                {/* Left Column: Active Projects */}
+                {reportConfig.sections.showProjects && (
+                  <div className="p-4 sm:p-5 space-y-4">
+                    <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                        <FolderKanban className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                        <span>Dự Án Hạ Tầng &amp; Cải Tạo</span>
+                      </h3>
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                        {plantSnapshot.activeProjects.length} đang chạy · {plantSnapshot.completedProjects.length} hoàn thành
+                      </span>
+                    </div>
+
+                    {reportConfig.includeFinancials && (
+                      <div className="grid grid-cols-2 divide-x divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg text-xs">
+                        <div className="py-2 px-3">
+                          <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Tổng Ngân Sách</div>
+                          <div className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                            {formatVND(plantSnapshot.totalProjectBudget)}
+                          </div>
+                        </div>
+                        <div className="py-2 px-3">
+                          <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Đã Giải Ngân</div>
+                          <div className="text-sm font-bold font-mono tabular-nums text-indigo-700 dark:text-indigo-400 mt-0.5">
+                            {formatVND(plantSnapshot.totalProjectActual)}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {projects.length === 0 ? (
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Chưa có dự án nào được ghi nhận.</p>
+                    ) : (
+                      <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80 border-t border-slate-200 dark:border-slate-800">
+                        {projects.slice(0, 5).map((proj) => {
+                          const progress = calculateProjectProgress(proj);
+                          return (
+                            <div key={proj.id} className="py-2.5 space-y-1.5 text-xs">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                  <span className="font-mono text-indigo-700 dark:text-indigo-400 mr-1.5">{proj.maDuAn}</span>
+                                  {proj.tenDuAn}
+                                </span>
+                                <span className="font-mono font-bold tabular-nums text-slate-800 dark:text-slate-200 shrink-0">
+                                  {progress}%
+                                </span>
+                              </div>
+                              <div className="w-full h-1 bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                                <div className="h-full bg-indigo-600 dark:bg-indigo-400" style={{ width: `${progress}%` }} />
+                              </div>
+                              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                                <span>{proj.trangThai} · PM: {proj.quanLyDuAn}</span>
+                                {reportConfig.includeFinancials && (
+                                  <span className="font-mono tabular-nums">
+                                    {formatCompactMillions(proj.chiPhiThucTe)} / {formatCompactMillions(proj.nganSachDuKien)}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Right Column: Inventory & Pending Purchase Requests */}
+                {reportConfig.sections.showInventoryPurchases && (
+                  <div className="p-4 sm:p-5 space-y-4">
+                    <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                        <Package className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
+                        <span>Kho Phụ Tùng &amp; Mua Sắm Chờ Duyệt</span>
+                      </h3>
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                        {plantSnapshot.pendingPurchases.length} phiếu chờ duyệt
+                      </span>
+                    </div>
+
+                    <div
+                      className={`grid ${
+                        reportConfig.includeFinancials ? 'grid-cols-3' : 'grid-cols-2'
+                      } divide-x divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg text-center`}
+                    >
+                      {reportConfig.includeFinancials && (
+                        <div className="py-2 px-1.5">
+                          <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Giá Trị Kho</div>
+                          <div className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                            {formatCompactMillions(plantSnapshot.totalInventoryValue)}
+                          </div>
+                        </div>
+                      )}
+                      <div className="py-2 px-1.5">
+                        <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Dưới Tồn Min</div>
+                        <div className={`text-sm font-bold font-mono tabular-nums mt-0.5 ${plantSnapshot.lowStockParts.length > 0 ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                          {plantSnapshot.lowStockParts.length} mã
+                        </div>
+                      </div>
+                      <div className="py-2 px-1.5">
+                        <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          {reportConfig.includeFinancials ? 'Dự Toán Duyệt' : 'Phiếu Duyệt'}
+                        </div>
+                        <div className="text-sm font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400 mt-0.5">
+                          {reportConfig.includeFinancials
+                            ? formatCompactMillions(plantSnapshot.pendingPurchasesValue)
+                            : `${plantSnapshot.pendingPurchases.length} phiếu`}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                        Đề Xuất Mua Vật Tư / Dụng Cụ Trình Duyệt
+                      </div>
+                      {plantSnapshot.pendingPurchases.length === 0 ? (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
+                          Không có phiếu đề xuất mua sắm nào đang chờ phê duyệt.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80 border-t border-slate-200 dark:border-slate-800">
+                          {plantSnapshot.pendingPurchases.slice(0, 5).map((req) => {
+                            const estTotal = (Number(req.soLuong) || 0) * (Number(req.donGiaDuKien) || 0);
+                            return (
+                              <div key={req.id} className="py-2.5 flex items-start justify-between gap-3 text-xs">
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                    <span className="font-mono text-purple-700 dark:text-purple-400 mr-1.5">{req.maPhieu}</span>
+                                    {req.tenMatHang}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                    SL: {req.soLuong} {req.donViTinh} · {req.nguoiYeuCau} · Mức: {req.mucDoUuTien}
+                                  </div>
+                                </div>
+                                {reportConfig.includeFinancials && (
+                                  <span className="font-mono font-bold tabular-nums text-slate-800 dark:text-slate-200 shrink-0">
+                                    {estTotal > 0 ? formatVND(estTotal) : 'Chờ báo giá'}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          {/* ===============================================================
+              SECTION VII: EXECUTIVE COMMENTARY & BOARD DISPATCH
+             =============================================================== */}
+          {reportConfig.sections.showExecutiveCommentary && (
+            <section className="px-6 sm:px-8 lg:px-10 py-6 space-y-5 print-break-inside-avoid">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-sky-700 dark:text-sky-400">
+                    Phần {toRomanNumeral(sectionNumbers.commentary)}
+                  </div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                    Nhận Xét Điều Hành, Đánh Giá Rủi Ro &amp; Kiến Nghị Trình {reportConfig.recipientTitle || 'Ban Giám Đốc'}
+                  </h2>
+                  <p className="no-print text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Hiệu chỉnh nội dung trình ký trước khi xuất PDF/HTML hoặc gửi email chính thức
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRegenerateAutoDraft}
+                  className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                  <span>Tạo Nháp Tự Động Từ Số Liệu</span>
+                </button>
+              </div>
+
+              {/* Screen-Only Metadata & Dispatch Inputs */}
+              <div className="no-print grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 text-xs">
+                <div className="space-y-1 sm:col-span-2">
+                  <label className="font-semibold text-slate-700 dark:text-slate-300 block">
+                    Tiêu đề báo cáo tháng
+                  </label>
+                  <input
+                    type="text"
+                    value={reportTitle}
+                    onChange={(e) => setReportTitle(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-semibold"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-semibold text-slate-700 dark:text-slate-300 block">
+                    Người lập báo cáo
+                  </label>
+                  <input
+                    type="text"
+                    value={preparedBy}
+                    onChange={(e) => setPreparedBy(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-semibold text-slate-700 dark:text-slate-300 block">
+                    Trạng thái phê duyệt
+                  </label>
+                  <select
+                    value={reportStatus}
+                    onChange={(e) => setReportStatus(e.target.value as MonthlyBoardReportStatus)}
+                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-semibold"
+                  >
+                    <option value="Bản nháp">Bản nháp</option>
+                    <option value="Đã duyệt nội bộ">Đã duyệt nội bộ</option>
+                    <option value="Đã gửi BGĐ">Đã gửi BGĐ</option>
+                  </select>
+                </div>
+                <div className="space-y-1 sm:col-span-2">
+                  <label className="font-semibold text-slate-700 dark:text-slate-300 block">
+                    Email người nhận (To) — phân cách bằng dấu phẩy
+                  </label>
+                  <input
+                    type="text"
+                    value={boardRecipients}
+                    onChange={(e) => setBoardRecipients(e.target.value)}
+                    placeholder="director@company.com, bgd@company.com"
+                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-semibold text-slate-700 dark:text-slate-300 block">
+                    Đồng kính gửi (CC)
+                  </label>
+                  <input
+                    type="text"
+                    value={ccRecipients}
+                    onChange={(e) => setCcRecipients(e.target.value)}
+                    placeholder="manager@company.com"
+                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-semibold text-slate-700 dark:text-slate-300 block">
+                    Người kiểm duyệt kỹ thuật
+                  </label>
+                  <input
+                    type="text"
+                    value={reviewerName}
+                    onChange={(e) => setReviewerName(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs"
+                  />
+                </div>
+              </div>
+
+              {/* 3 Structured Executive Narrative Columns */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 text-xs">
+                <div className="space-y-2 border-t-2 border-slate-900 dark:border-sky-500 pt-3">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-900 dark:text-slate-100 block">
+                    A. Thành Tựu &amp; Điểm Nổi Bật Trong Tháng
+                  </label>
+                  <textarea
+                    rows={6}
+                    value={highlights}
+                    onChange={(e) => setHighlights(e.target.value)}
+                    className="no-print w-full px-3 py-2.5 rounded-lg bg-slate-50/70 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:border-sky-500 text-slate-900 dark:text-slate-100 text-xs leading-relaxed"
+                  />
+                  <div className="hidden print:block whitespace-pre-line text-xs text-slate-800 leading-relaxed">
+                    {highlights || '—'}
+                  </div>
+                </div>
+
+                <div className="space-y-2 border-t-2 border-amber-600 dark:border-amber-500 pt-3">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-900 dark:text-slate-100 block">
+                    B. Sự Cố, Rủi Ro &amp; Tồn Đọng Cần Lưu Ý
+                  </label>
+                  <textarea
+                    rows={6}
+                    value={risksAndIssues}
+                    onChange={(e) => setRisksAndIssues(e.target.value)}
+                    className="no-print w-full px-3 py-2.5 rounded-lg bg-slate-50/70 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:border-sky-500 text-slate-900 dark:text-slate-100 text-xs leading-relaxed"
+                  />
+                  <div className="hidden print:block whitespace-pre-line text-xs text-slate-800 leading-relaxed">
+                    {risksAndIssues || '—'}
+                  </div>
+                </div>
+
+                <div className="space-y-2 border-t-2 border-sky-700 dark:border-cyan-400 pt-3">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-900 dark:text-slate-100 block">
+                    C. Kế Hoạch Trọng Tâm &amp; Đề Xuất Tháng Tới
+                  </label>
+                  <textarea
+                    rows={6}
+                    value={nextMonthPlan}
+                    onChange={(e) => setNextMonthPlan(e.target.value)}
+                    className="no-print w-full px-3 py-2.5 rounded-lg bg-slate-50/70 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:border-sky-500 text-slate-900 dark:text-slate-100 text-xs leading-relaxed"
+                  />
+                  <div className="hidden print:block whitespace-pre-line text-xs text-slate-800 leading-relaxed">
+                    {nextMonthPlan || '—'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Optional Custom Appendix & Director Feedback */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs pt-2">
+                <div className="space-y-1.5 border-t border-slate-200 dark:border-slate-800 pt-3">
+                  <label className="no-print text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 block">
+                    D. Mục Phụ Lục / Nội Dung Bổ Sung (Tùy Chọn)
+                  </label>
+                  <input
+                    type="text"
+                    value={customNotesTitle}
+                    onChange={(e) => setCustomNotesTitle(e.target.value)}
+                    placeholder="Tiêu đề mục bổ sung (VD: Đánh giá nhà thầu / Tiến độ ISO 50001)"
+                    className="no-print w-full px-3 py-2 rounded-lg bg-slate-50/70 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-xs font-semibold"
+                  />
+                  <textarea
+                    rows={2}
+                    value={customNotesContent}
+                    onChange={(e) => setCustomNotesContent(e.target.value)}
+                    placeholder="Nhập nội dung bổ sung riêng cho kỳ báo cáo này (để trống nếu không cần hiển thị khi in/xuất)..."
+                    className="no-print w-full px-3 py-2 rounded-lg bg-slate-50/70 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-xs leading-relaxed"
+                  />
+                  {customNotesContent.trim() && (
+                    <div className="hidden print:block space-y-1">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-900">
+                        D. {customNotesTitle.trim() || 'Phụ Lục / Nội Dung Bổ Sung'}
+                      </div>
+                      <div className="whitespace-pre-line text-xs text-slate-800 leading-relaxed">
+                        {customNotesContent}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1.5 border-t border-slate-200 dark:border-slate-800 pt-3">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 block">
+                    E. Ý Kiến Chỉ Đạo Của {reportConfig.recipientTitle || 'Ban Giám Đốc'} (Tùy Chọn)
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={directorFeedback}
+                    onChange={(e) => setDirectorFeedback(e.target.value)}
+                    placeholder="Ghi nhận chỉ đạo / phản hồi của Ban Giám Đốc sau buổi họp giao ban tháng..."
+                    className="no-print w-full px-3 py-2 rounded-lg bg-slate-50/70 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-xs leading-relaxed"
+                  />
+                  {directorFeedback.trim() && (
+                    <div className="hidden print:block whitespace-pre-line text-xs text-slate-800 leading-relaxed">
+                      {directorFeedback}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Screen-Only Quick Dispatch Bar */}
+              <div className="no-print flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-200 dark:border-slate-800">
+                <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2">
+                  {!boardRecipients.trim() ? (
+                    <>
+                      <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                      <span>Chưa nhập email người nhận — bạn vẫn có thể chỉnh sửa trực tiếp khi bấm Gửi Báo Cáo.</span>
+                    </>
+                  ) : (
+                    <>
+                      <Clock className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                      <span>Sẵn sàng gửi trực tiếp qua hệ thống email tích hợp hoặc in PDF / tải file HTML đính kèm.</span>
+                    </>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSaveReport('Đã duyệt nội bộ')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold transition whitespace-nowrap cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>Lưu &amp; Duyệt Nội Bộ</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSendingReport}
+                    onClick={() => void handleSendToBoard()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-sm transition whitespace-nowrap cursor-pointer disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Gửi Email Trình {reportConfig.recipientTitle || 'Ban Giám Đốc'}</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* ===============================================================
+              FORMAL 3-COLUMN APPROVAL & SIGNATURE BLOCK (Screen + A4 Print)
+             =============================================================== */}
+          {reportConfig.sections.showSignatureBlock && (
+            <section className="px-6 sm:px-8 lg:px-10 py-7 bg-slate-50/50 dark:bg-slate-950/35 print-break-inside-avoid">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-6">
+                <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-sky-700 dark:text-sky-400">
+                  Phần {toRomanNumeral(sectionNumbers.signature)} · Xác Nhận &amp; Phê Duyệt
+                </div>
+                <div className="text-xs italic text-slate-500 dark:text-slate-400">
+                  Ngày …… tháng …… năm {selectedMonth.slice(0, 4) || new Date().getFullYear()}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-8 text-center text-xs">
+                <div className="flex flex-col justify-between">
+                  <div>
+                    <div className="font-bold uppercase tracking-wide text-slate-900 dark:text-slate-100">
+                      Người Lập Báo Cáo
+                    </div>
+                    <div className="text-[11px] italic text-slate-500 dark:text-slate-400 mt-0.5">
+                      (Ký và ghi rõ họ tên)
+                    </div>
+                  </div>
+                  <div className="mt-14 pt-2 border-t border-dashed border-slate-300 dark:border-slate-700 font-bold text-slate-900 dark:text-slate-100">
+                    {preparedBy || currentUser.tenNhanVien}
+                  </div>
+                </div>
+
+                <div className="flex flex-col justify-between">
+                  <div>
+                    <div className="font-bold uppercase tracking-wide text-slate-900 dark:text-slate-100">
+                      Kiểm Duyệt Kỹ Thuật
+                    </div>
+                    <div className="text-[11px] italic text-slate-500 dark:text-slate-400 mt-0.5">
+                      ({reportConfig.reviewerTitle || 'Trưởng Bộ Phận Quản Lý Hạ Tầng'})
+                    </div>
+                  </div>
+                  <div className="mt-14 pt-2 border-t border-dashed border-slate-300 dark:border-slate-700 font-bold text-slate-900 dark:text-slate-100">
+                    {reviewerName || reportConfig.reviewerTitle || 'Trưởng Bộ Phận Quản Lý Hạ Tầng'}
+                  </div>
+                </div>
+
+                <div className="flex flex-col justify-between">
+                  <div>
+                    <div className="font-bold uppercase tracking-wide text-slate-900 dark:text-slate-100">
+                      {reportConfig.approverTitle || 'Ban Giám Đốc Phê Duyệt'}
+                    </div>
+                    <div className="text-[11px] italic text-slate-500 dark:text-slate-400 mt-0.5">
+                      (Ký duyệt và đóng dấu)
+                    </div>
+                  </div>
+                  <div className="mt-14 pt-2 border-t border-dashed border-slate-300 dark:border-slate-700 font-bold text-slate-900 dark:text-slate-100">
+                    {reportConfig.recipientTitle || 'Ban Giám Đốc'}
+                  </div>
+                </div>
+              </div>
+            </section>
           )}
         </div>
-      )}
 
-      {/* Editable Executive Commentary & Board Dispatch Settings */}
-      {reportConfig.sections.showExecutiveCommentary && (
-        <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-5 print-break-inside-avoid">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                {sectionNumbers.commentary}. Nhận Xét Điều Hành, Đề Xuất &amp; Thông Tin Gửi {reportConfig.recipientTitle || 'Ban Giám Đốc'}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Chỉnh sửa nội dung trình ký trước khi gửi email hoặc in PDF (tự đồng bộ đám mây)
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleRegenerateAutoDraft}
-              className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5 text-cyan-500" />
-              <span>Tạo Nháp Tự Động Từ Số Liệu</span>
-            </button>
-          </div>
-
-          {/* Metadata inputs (Screen only — printed neatly in header & signature block) */}
-          <div className="no-print grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-            <div className="space-y-1 sm:col-span-2">
-              <label className="font-semibold text-slate-700 dark:text-slate-300 block">
-                Tiêu đề báo cáo tháng
-              </label>
-              <input
-                type="text"
-                value={reportTitle}
-                onChange={(e) => setReportTitle(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-semibold"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="font-semibold text-slate-700 dark:text-slate-300 block">
-                Người lập báo cáo
-              </label>
-              <input
-                type="text"
-                value={preparedBy}
-                onChange={(e) => setPreparedBy(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="font-semibold text-slate-700 dark:text-slate-300 block">
-                Trạng thái phê duyệt
-              </label>
-              <select
-                value={reportStatus}
-                onChange={(e) => setReportStatus(e.target.value as MonthlyBoardReportStatus)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-semibold"
-              >
-                <option value="Bản nháp">Bản nháp</option>
-                <option value="Đã duyệt nội bộ">Đã duyệt nội bộ</option>
-                <option value="Đã gửi BGĐ">Đã gửi BGĐ</option>
-              </select>
-            </div>
-            <div className="space-y-1 sm:col-span-2">
-              <label className="font-semibold text-slate-700 dark:text-slate-300 block">
-                Email người nhận (To) — phân cách bằng dấu phẩy
-              </label>
-              <input
-                type="text"
-                value={boardRecipients}
-                onChange={(e) => setBoardRecipients(e.target.value)}
-                placeholder="director@company.com, bgd@company.com"
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-mono"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="font-semibold text-slate-700 dark:text-slate-300 block">
-                Đồng kính gửi (CC)
-              </label>
-              <input
-                type="text"
-                value={ccRecipients}
-                onChange={(e) => setCcRecipients(e.target.value)}
-                placeholder="manager@company.com"
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-mono"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="font-semibold text-slate-700 dark:text-slate-300 block">
-                Người kiểm duyệt kỹ thuật
-              </label>
-              <input
-                type="text"
-                value={reviewerName}
-                onChange={(e) => setReviewerName(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs"
-              />
-            </div>
-          </div>
-
-          {/* 3 Narrative Blocks */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
-            <div className="space-y-1.5">
-              <label className="font-bold text-slate-800 dark:text-slate-200 block">
-                A. Thành Tựu &amp; Điểm Nổi Bật Trong Tháng
-              </label>
-              <textarea
-                rows={6}
-                value={highlights}
-                onChange={(e) => setHighlights(e.target.value)}
-                className="no-print w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs leading-relaxed"
-              />
-              <div className="hidden print:block whitespace-pre-line text-xs text-slate-800 border border-slate-300 rounded-lg p-3 leading-relaxed">
-                {highlights || '—'}
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="font-bold text-slate-800 dark:text-slate-200 block">
-                B. Sự Cố, Rủi Ro &amp; Tồn Đọng Cần Lưu Ý
-              </label>
-              <textarea
-                rows={6}
-                value={risksAndIssues}
-                onChange={(e) => setRisksAndIssues(e.target.value)}
-                className="no-print w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs leading-relaxed"
-              />
-              <div className="hidden print:block whitespace-pre-line text-xs text-slate-800 border border-slate-300 rounded-lg p-3 leading-relaxed">
-                {risksAndIssues || '—'}
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="font-bold text-slate-800 dark:text-slate-200 block">
-                C. Kế Hoạch Trọng Tâm &amp; Đề Xuất Tháng Tới
-              </label>
-              <textarea
-                rows={6}
-                value={nextMonthPlan}
-                onChange={(e) => setNextMonthPlan(e.target.value)}
-                className="no-print w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs leading-relaxed"
-              />
-              <div className="hidden print:block whitespace-pre-line text-xs text-slate-800 border border-slate-300 rounded-lg p-3 leading-relaxed">
-                {nextMonthPlan || '—'}
-              </div>
-            </div>
-          </div>
-
-          {/* Optional Custom Appendix / Additional Topic */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
-            <div className="space-y-1.5">
-              <div className="no-print flex items-center justify-between gap-2">
-                <label className="font-bold text-slate-800 dark:text-slate-200 block">
-                  D. Mục Phụ Lục / Nội Dung Bổ Sung Tùy Chỉnh (tùy chọn)
-                </label>
-              </div>
-              <input
-                type="text"
-                value={customNotesTitle}
-                onChange={(e) => setCustomNotesTitle(e.target.value)}
-                placeholder="Tiêu đề mục bổ sung (VD: Đánh giá nhà thầu / Tiến độ ISO 50001 / Tiết kiệm năng lượng)"
-                className="no-print w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-semibold"
-              />
-              <textarea
-                rows={2}
-                value={customNotesContent}
-                onChange={(e) => setCustomNotesContent(e.target.value)}
-                placeholder="Nhập nội dung bổ sung riêng cho kỳ báo cáo này (để trống nếu không cần hiển thị khi in/xuất)..."
-                className="no-print w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs leading-relaxed"
-              />
-              {customNotesContent.trim() && (
-                <div className="hidden print:block space-y-1">
-                  <div className="font-bold text-slate-900">
-                    D. {customNotesTitle.trim() || 'Phụ Lục / Nội Dung Bổ Sung'}
-                  </div>
-                  <div className="whitespace-pre-line text-xs text-slate-800 border border-slate-300 rounded-lg p-3 leading-relaxed">
-                    {customNotesContent}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Director Feedback Box */}
-            <div className="space-y-1.5">
-              <label className="font-bold text-slate-800 dark:text-slate-200 block">
-                E. Ghi Nhận Ý Kiến Chỉ Đạo Của {reportConfig.recipientTitle || 'Ban Giám Đốc'} (tùy chọn)
-              </label>
-              <textarea
-                rows={4}
-                value={directorFeedback}
-                onChange={(e) => setDirectorFeedback(e.target.value)}
-                placeholder="Ghi nhận chỉ đạo / phản hồi của Ban Giám Đốc sau buổi họp giao ban tháng..."
-                className="no-print w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs leading-relaxed"
-              />
-              {directorFeedback.trim() && (
-                <div className="hidden print:block whitespace-pre-line text-xs text-slate-800 border border-slate-300 rounded-lg p-3 leading-relaxed">
-                  {directorFeedback}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Bottom Action Footer */}
-          <div className="no-print flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
-            <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2">
-              {!boardRecipients.trim() ? (
-                <>
-                  <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
-                  <span>Chưa nhập email người nhận — bạn vẫn có thể chỉnh sửa trực tiếp khi bấm Gửi Báo Cáo.</span>
-                </>
-              ) : (
-                <>
-                  <Clock className="w-4 h-4 text-cyan-500 shrink-0" />
-                  <span>Sẵn sàng gửi trực tiếp qua hệ thống email tích hợp hoặc xuất bản PDF/HTML gửi đính kèm.</span>
-                </>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleSaveReport('Đã duyệt nội bộ')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold transition whitespace-nowrap cursor-pointer"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                <span>Lưu &amp; Duyệt Nội Bộ</span>
-              </button>
-              <button
-                type="button"
-                disabled={isSendingReport}
-                onClick={() => void handleSendToBoard()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-sm transition whitespace-nowrap cursor-pointer disabled:opacity-50"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>Gửi Email Trình {reportConfig.recipientTitle || 'Ban Giám Đốc'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Print-Only Formal Signature Block (independent of commentary toggle) */}
-      {reportConfig.sections.showSignatureBlock && (
-        <div className="hidden print:grid grid-cols-3 gap-8 pt-8 mt-6 border-t border-slate-300 text-center text-xs text-slate-900 print-break-inside-avoid">
-          <div>
-            <div className="font-bold uppercase">Người Lập Báo Cáo</div>
-            <div className="text-[11px] text-slate-500 mt-0.5">(Ký và ghi rõ họ tên)</div>
-            <div className="mt-16 font-bold">{preparedBy || currentUser.tenNhanVien}</div>
-          </div>
-          <div>
-            <div className="font-bold uppercase">Kiểm Duyệt Kỹ Thuật</div>
-            <div className="text-[11px] text-slate-500 mt-0.5">
-              ({reportConfig.reviewerTitle || 'Trưởng Bộ Phận Quản Lý Hạ Tầng'})
-            </div>
-            <div className="mt-16 font-bold">
-              {reviewerName || reportConfig.reviewerTitle || 'Trưởng Bộ Phận Quản Lý Hạ Tầng'}
-            </div>
-          </div>
-          <div>
-            <div className="font-bold uppercase">
-              {reportConfig.approverTitle || 'Ban Giám Đốc Phê Duyệt'}
-            </div>
-            <div className="text-[11px] text-slate-500 mt-0.5">(Ký duyệt &amp; đóng dấu)</div>
-            <div className="mt-16 font-bold">{reportConfig.recipientTitle || 'Ban Giám Đốc'}</div>
-          </div>
-        </div>
-      )}
+        {/* Formal Document Control Footer */}
+        <footer className="px-6 sm:px-8 lg:px-10 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+          <span className="font-mono tabular-nums">
+            {reportConfig.documentCode || buildDocumentCode(selectedMonth)} · {reportConfig.departmentName}
+          </span>
+          <span>
+            Tài liệu điều hành nội bộ trình {reportConfig.recipientTitle || 'Ban Giám Đốc'}
+          </span>
+        </footer>
+      </article>
 
       {/* Section 9: Saved & Sent Board Report Archive (Screen only) */}
       <div className="no-print p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">

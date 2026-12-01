@@ -1,7 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useCMMS } from '../context/CMMSContext';
 import { Ticket, TicketPriority, TicketStatus } from '../types/cmms';
-import { canAssignWork, getTodayISODate, isAdminLevel, parseAssigneeNames } from '../utils/cmmsLogic';
+import {
+  canAssignWork,
+  generateMonthlyTicketCode,
+  getTodayISODate,
+  isAdminLevel,
+  parseAssigneeNames,
+} from '../utils/cmmsLogic';
 import { BOOTSTRAPPED_ADMIN_EMAIL } from '../utils/firestoreSync';
 import { CameraCaptureInput } from './common/CameraCaptureInput';
 import { MultiAssigneePicker } from './common/MultiAssigneePicker';
@@ -23,6 +29,7 @@ export const TicketModal: React.FC<TicketModalProps> = ({
 }) => {
   const {
     equipment,
+    tickets,
     currentUser,
     addTicket,
     updateTicket,
@@ -33,6 +40,11 @@ export const TicketModal: React.FC<TicketModalProps> = ({
     connectGmail,
     autoEmailServerStatus,
   } = useCMMS();
+
+  const nextTicketCode = useMemo(
+    () => (ticketToEdit ? ticketToEdit.maTicket : generateMonthlyTicketCode(tickets)),
+    [ticketToEdit, tickets]
+  );
 
   const allowAssignWork = canAssignWork(currentUser);
 
@@ -201,6 +213,15 @@ export const TicketModal: React.FC<TicketModalProps> = ({
               <h3 className="font-semibold text-slate-100 text-base">
                 {ticketToEdit ? `Chỉnh Sửa Ticket [${ticketToEdit.maTicket}]` : 'Tạo Yêu Cầu Bảo Trì / Ticket Mới'}
               </h3>
+              {!ticketToEdit && (
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Mã ticket tự động:{' '}
+                  <span className="font-mono font-semibold text-amber-400 tabular-nums">
+                    {nextTicketCode}
+                  </span>
+                  {' · '}Định dạng ngày tạo &amp; STT trong tháng
+                </p>
+              )}
             </div>
           </div>
           <button

@@ -15,6 +15,7 @@ import {
   EnergyTariffConfig,
   DEFAULT_ENERGY_TARIFF_CONFIG,
   Power10Days,
+  Ticket,
 } from '../types/cmms';
 
 /**
@@ -991,4 +992,62 @@ export function calculatePowerRecordCost(
     solar,
     totalCost: evn.total + solar.total,
   };
+}
+
+/**
+ * Generates a sequential monthly ticket code in the format:
+ *   TK-DDMMYYYY-NNN
+ * where DDMMYYYY is the creation date (ngày tháng năm tạo) and NNN is the
+ * 3-digit sequence number of tickets created within that month (YYYY-MM),
+ * resetting to 001 each new month and guaranteeing uniqueness.
+ */
+export function generateMonthlyTicketCode(
+  existingTickets: ReadonlyArray<Pick<Ticket, 'maTicket' | 'ngayTao'>>,
+  createdDateIso: string = getTodayISODate()
+): string {
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec((createdDateIso || '').trim());
+  const todayIso = isoMatch ? `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}` : getTodayISODate();
+  const [yyyy, mm, dd] = todayIso.split('-');
+  const yearMonth = `${yyyy}-${mm}`;
+  const ddmmyyyy = `${dd}${mm}${yyyy}`;
+  const mmyyyy = `${mm}${yyyy}`;
+
+  let maxMonthlySeq = 0;
+  let monthTicketCount = 0;
+  const existingIds = new Set<string>();
+
+  for (const ticket of existingTickets) {
+    const code = (ticket.maTicket || '').trim();
+    if (code) {
+      existingIds.add(code.toUpperCase());
+    }
+    if (ticket.ngayTao && ticket.ngayTao.startsWith(yearMonth)) {
+      monthTicketCount += 1;
+    }
+
+    const dmyMatch = /^TK-\d{2}(\d{6})-(\d+)$/i.exec(code);
+    if (dmyMatch && dmyMatch[1] === mmyyyy) {
+      const seq = Number.parseInt(dmyMatch[2], 10);
+      if (Number.isFinite(seq) && seq > maxMonthlySeq) {
+        maxMonthlySeq = seq;
+      }
+      continue;
+    }
+
+    const ymdMatch = /^TK-(\d{4})(\d{2})\d{2}-(\d+)$/i.exec(code);
+    if (ymdMatch && `${ymdMatch[1]}-${ymdMatch[2]}` === yearMonth) {
+      const seq = Number.parseInt(ymdMatch[3], 10);
+      if (Number.isFinite(seq) && seq > maxMonthlySeq) {
+        maxMonthlySeq = seq;
+      }
+    }
+  }
+
+  let nextSeq = Math.max(maxMonthlySeq, monthTicketCount) + 1;
+  let candidate = `TK-${ddmmyyyy}-${String(nextSeq).padStart(3, '0')}`;
+  while (existingIds.has(candidate.toUpperCase())) {
+    nextSeq += 1;
+    candidate = `TK-${ddmmyyyy}-${String(nextSeq).padStart(3, '0')}`;
+  }
+  return candidate;
 }

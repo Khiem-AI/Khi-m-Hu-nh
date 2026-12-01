@@ -874,11 +874,38 @@ html.dark ::-webkit-scrollbar-track {
     overflow: visible !important;
   }
 
+  .board-report-sheet {
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background-color: #ffffff !important;
+  }
+
   .board-report-root .bg-slate-900,
   .board-report-root .bg-slate-950,
-  .board-report-root .bg-slate-800\/50 {
+  .board-report-root .bg-slate-950\/60,
+  .board-report-root .bg-slate-950\/50,
+  .board-report-root .bg-slate-950\/35,
+  .board-report-root .bg-slate-900\/40,
+  .board-report-root .bg-slate-800\/50,
+  .board-report-root .bg-slate-800\/45,
+  .board-report-root .bg-slate-800\/40,
+  .board-report-root .bg-slate-800\/35 {
     background-color: #ffffff !important;
     box-shadow: none !important;
+  }
+
+  .board-report-root table thead {
+    display: table-header-group;
+  }
+
+  .board-report-root table thead tr {
+    background: #f1f5f9 !important;
+  }
+
+  .board-report-root table thead th {
+    color: #0f2942 !important;
+    border-color: #cbd5e1 !important;
   }
 
   .board-report-root .text-slate-100,
