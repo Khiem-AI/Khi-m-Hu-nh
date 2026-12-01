@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import nodemailer from 'nodemailer';
+import * as XLSX from 'xlsx';
 import 'dotenv/config';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -2307,6 +2308,7 @@ async function startServer() {
 
   interface GDriveBackupState {
     autoEnabled: boolean;
+    includeModuleExcels: boolean;
     frequency: 'daily' | 'weekly' | 'monthly';
     time: string; // HH:mm in Asia/Ho_Chi_Minh
     retentionCount: number;
@@ -2323,6 +2325,7 @@ async function startServer() {
 
   const gdriveBackupState: GDriveBackupState = {
     autoEnabled: true,
+    includeModuleExcels: true,
     frequency: 'daily',
     time: '23:00',
     retentionCount: 30,
@@ -2368,6 +2371,8 @@ async function startServer() {
         error: 'URL Google Apps Script phải là link Web App đã Deploy (kết thúc bằng /exec).',
       };
     }
+    // Strip multi-account Chrome path segment (/macros/u/1/s/ -> /macros/s/) which causes HTTP 401
+    parsed.pathname = parsed.pathname.replace(/^\/macros\/u\/\d+\/s\//i, '/macros/s/');
     return { ok: true, url: parsed.toString() };
   }
 
@@ -2458,6 +2463,9 @@ async function startServer() {
       const raw = await fs.readFile(resolveServerDataFile('gdrive-backup-state.json'), 'utf8');
       const parsed = JSON.parse(raw) as Partial<GDriveBackupState>;
       if (typeof parsed.autoEnabled === 'boolean') gdriveBackupState.autoEnabled = parsed.autoEnabled;
+      if (typeof parsed.includeModuleExcels === 'boolean') {
+        gdriveBackupState.includeModuleExcels = parsed.includeModuleExcels;
+      }
       if (parsed.frequency === 'daily' || parsed.frequency === 'weekly' || parsed.frequency === 'monthly') {
         gdriveBackupState.frequency = parsed.frequency;
       }
@@ -2547,6 +2555,228 @@ async function startServer() {
     };
   }
 
+  interface BackupExcelAttachment {
+    fileName: string;
+    base64: string;
+    sizeKb: number;
+  }
+
+  function makeAutoSizedSheet(headers: string[], rows: Array<Array<string | number>>): XLSX.WorkSheet {
+    const aoa: Array<Array<string | number>> = [headers, ...rows];
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = headers.map((header, idx) => {
+      let maxLen = header.length;
+      for (const row of rows) {
+        const val = row[idx];
+        if (val !== undefined && val !== null) {
+          const strLen = String(val).length;
+          if (strLen > maxLen) maxLen = strLen;
+        }
+      }
+      return { wch: Math.min(46, Math.max(10, maxLen + 3)) };
+    });
+    return ws;
+  }
+
+  function workbookToBase64(wb: XLSX.WorkBook, fileName: string): BackupExcelAttachment {
+    const base64 = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' }) as string;
+    const sizeKb = Math.max(1, Math.round((base64.length * 3) / 4 / 1024));
+    return { fileName, base64, sizeKb };
+  }
+
+  function buildModuleExcelFiles(
+    sourceSnapshot: Record<string, unknown>,
+    fileDate: string
+  ): BackupExcelAttachment[] {
+    const clean = stripEmployeePasswords(sourceSnapshot);
+    const asArr = (key: string): Record<string, unknown>[] =>
+      Array.isArray(clean[key])
+        ? (clean[key] as unknown[]).filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        : [];
+    const str = (v: unknown) => (v === null || v === undefined ? '' : String(v));
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : Number(v) || 0);
+
+    const equipment = asArr('equipment');
+    const plans = asArr('maintenancePlans');
+    const history = asArr('maintenanceHistory');
+    const tickets = asArr('tickets');
+    const power10Days = asArr('power10Days');
+    const waterMonthly = asArr('waterMonthly');
+    const spareParts = asArr('spareParts');
+
+    const files: BackupExcelAttachment[] = [];
+
+    // 1. Combined Maintenance & Repair 4-Sheet Workbook
+    const wbMaint = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      wbMaint,
+      makeAutoSizedSheet(
+        ['Mã Kế Hoạch', 'Mã Thiết Bị', 'Tên Thiết Bị', 'Loại Bảo Trì', 'Tần Suất', 'Ngày Kế Tiếp', 'Người Phụ Trách', 'Trạng Thái', 'Ghi Chú'],
+        plans.map((p) => [
+          str(p.id),
+          str(p.maThietBi),
+          str(p.tenThietBi),
+          str(p.loaiBaoTri),
+          str(p.tanSuat),
+          str(p.ngayKeHoachTiepTheo || p.ngayThucHien),
+          str(p.nguoiPhuTrach),
+          str(p.trangThai),
+          str(p.ghiChu || p.noiDungCongViec),
+        ])
+      ),
+      'Ke_Hoach_Bao_Tri'
+    );
+    XLSX.utils.book_append_sheet(
+      wbMaint,
+      makeAutoSizedSheet(
+        ['Mã Lịch Sử', 'Mã Thiết Bị', 'Tên Thiết Bị', 'Ngày Thực Hiện', 'Loại Công Việc', 'Nội Dung', 'Người Thực Hiện', 'Trạng Thái', 'Chi Phí (VND)'],
+        history.map((h) => [
+          str(h.id),
+          str(h.maThietBi),
+          str(h.tenThietBi),
+          str(h.ngayThucHien),
+          str(h.loaiBaoTri || h.loaiCongViec),
+          str(h.noiDungCongViec || h.ketQua),
+          str(h.nguoiThucHien),
+          str(h.trangThai),
+          num(h.chiPhi),
+        ])
+      ),
+      'Lich_Su_Bao_Tri'
+    );
+    const ticketHeaders = [
+      'Mã Ticket',
+      'Tiêu Đề',
+      'Mã Thiết Bị',
+      'Mức Độ',
+      'Trạng Thái',
+      'Người Phụ Trách',
+      'Người Lập',
+      'Ngày Tạo',
+      'Ngày Hoàn Thành',
+      'Mô Tả Chi Tiết',
+    ];
+    const ticketRows = tickets.map((t) => [
+      str(t.maTicket),
+      str(t.tieuDe),
+      str(t.maThietBi),
+      str(t.mucDoUuTien),
+      str(t.trangThai),
+      str(t.nguoiPhuTrach),
+      str(t.nguoiLap),
+      str(t.ngayTao),
+      str(t.ngayHoanThanh),
+      str(t.moTaChiTiet),
+    ]);
+    XLSX.utils.book_append_sheet(wbMaint, makeAutoSizedSheet(ticketHeaders, ticketRows), 'Tickets_Sua_Chua');
+
+    const eqHeaders = ['Mã Thiết Bị', 'Tên Thiết Bị', 'Hệ Thống', 'Trạng Thái', 'Vị Trí', 'Mức Độ Rủi Ro', 'Tần Suất Bảo Trì'];
+    const eqRows = equipment.map((e) => [
+      str(e.maThietBi),
+      str(e.tenThietBi),
+      str(e.heThong),
+      str(e.trangThai),
+      str(e.viTri),
+      str(e.mucDoRuiRo),
+      str(e.tanSuat),
+    ]);
+    XLSX.utils.book_append_sheet(wbMaint, makeAutoSizedSheet(eqHeaders, eqRows), 'Danh_Sach_Thiet_Bi');
+    files.push(workbookToBase64(wbMaint, `FSM_01_BaoTri_SuaChua_${fileDate}.xlsx`));
+
+    // 2. Tickets Module Excel
+    const wbTickets = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wbTickets, makeAutoSizedSheet(ticketHeaders, ticketRows), 'Tickets_BaoTri');
+    files.push(workbookToBase64(wbTickets, `FSM_02_Tickets_SuVu_${fileDate}.xlsx`));
+
+    // 3. Power 10-Day Module Excel
+    const wbPower = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      wbPower,
+      makeAutoSizedSheet(
+        ['Chu Kỳ', 'Từ Ngày', 'Đến Ngày', 'Ngày Làm Việc', 'Loại Ca', 'EVN BT', 'EVN CD', 'EVN TD', 'Tổng EVN (kWh)', 'Solar BT', 'Solar CD', 'Tổng Solar (kWh)', 'Tổng kWh', 'TB/Ngày', 'Người Chốt'],
+        power10Days.map((p) => {
+          const evnBT = num(p.evnBT);
+          const evnCD = num(p.evnCD);
+          const evnTD = num(p.evnTD);
+          const solarBT = num(p.solarBT);
+          const solarCD = num(p.solarCD);
+          const totalEvn = evnBT + evnCD + evnTD;
+          const totalSolar = solarBT + solarCD;
+          return [
+            str(p.chuKy),
+            str(p.tuNgay),
+            str(p.denNgay),
+            num(p.ngayLamViec),
+            str(p.loaiCa),
+            evnBT,
+            evnCD,
+            evnTD,
+            totalEvn,
+            solarBT,
+            solarCD,
+            totalSolar,
+            totalEvn + totalSolar,
+            num(p.tbNgayKwh),
+            str(p.nguoiChot),
+          ];
+        })
+      ),
+      'Dien_10_Ngay'
+    );
+    files.push(workbookToBase64(wbPower, `FSM_03_Dien_10_Ngay_${fileDate}.xlsx`));
+
+    // 4. Monthly Water Module Excel
+    const wbWater = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      wbWater,
+      makeAutoSizedSheet(
+        ['Tháng', 'Nước Cấp (m3)', 'Nước Thải 80% (m3)', 'Tiền Nước Cấp (VND)', 'Tiền Nước Cấp (USD)', 'Phí Nước Thải (VND)', 'Phí Nước Thải (USD)'],
+        waterMonthly.map((w) => {
+          const m3 = num(w.waterM3);
+          return [
+            str(w.month),
+            m3,
+            Math.round(m3 * 0.8 * 10) / 10,
+            num(w.waterVND),
+            num(w.waterUSD),
+            num(w.sewageVND),
+            num(w.sewageUSD),
+          ];
+        })
+      ),
+      'Nuoc_Thang'
+    );
+    files.push(workbookToBase64(wbWater, `FSM_04_Nuoc_Thang_${fileDate}.xlsx`));
+
+    // 5. Spare Parts Module Excel
+    const wbSpares = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      wbSpares,
+      makeAutoSizedSheet(
+        ['Mã Vật Tư', 'Tên Vật Tư', 'Thiết Bị Sử Dụng', 'Đơn Vị', 'Tồn Thực Tế', 'Tồn Tối Thiểu', 'Đơn Giá (VND)', 'Vị Trí Lưu'],
+        spareParts.map((s) => [
+          str(s.maVatTu),
+          str(s.tenVatTu),
+          str(s.tenThietBiSuDung),
+          str(s.donViTinh),
+          num(s.tonThucTe),
+          num(s.tonToiThieu),
+          num(s.donGia),
+          str(s.viTriLuu),
+        ])
+      ),
+      'VatTu_PhuTung'
+    );
+    files.push(workbookToBase64(wbSpares, `FSM_05_VatTu_PhuTung_${fileDate}.xlsx`));
+
+    // 6. Equipment Directory Module Excel
+    const wbEquip = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wbEquip, makeAutoSizedSheet(eqHeaders, eqRows), 'Danh_Muc_Thiet_Bi');
+    files.push(workbookToBase64(wbEquip, `FSM_06_ThietBi_${fileDate}.xlsx`));
+
+    return files;
+  }
+
   function getGDriveEnvStatus() {
     const webhookRaw = (process.env.GDRIVE_BACKUP_WEBHOOK_URL || '').trim();
     const secretRaw = (process.env.GDRIVE_BACKUP_SECRET || '').trim();
@@ -2597,10 +2827,15 @@ async function startServer() {
     try {
       const backupPayload = buildServerBackupPayload(sourceSnapshot, options);
       const serializedBackup = JSON.stringify(backupPayload, null, 2);
-      const sizeKb = Math.max(1, Math.round(Buffer.byteLength(serializedBackup, 'utf8') / 1024));
+      const excelFiles = gdriveBackupState.includeModuleExcels
+        ? buildModuleExcelFiles(sourceSnapshot, vnNow.dateStr)
+        : [];
+      const jsonSizeKb = Math.max(1, Math.round(Buffer.byteLength(serializedBackup, 'utf8') / 1024));
+      const totalExcelKb = excelFiles.reduce((sum, f) => sum + f.sizeKb, 0);
+      const sizeKb = jsonSizeKb + totalExcelKb;
 
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 30000);
+      const timeout = setTimeout(() => controller.abort(), 45000);
       let response: Response;
       try {
         response = await fetch(webhookValidation.url, {
@@ -2610,10 +2845,12 @@ async function startServer() {
             action: 'upload_backup',
             secret,
             fileName,
+            bundleStamp: vnNow.fileStamp,
             retentionCount: gdriveBackupState.retentionCount,
             mode: options.mode,
             triggeredBy: options.triggeredBy,
             backupJson: serializedBackup,
+            excelFiles: excelFiles.map((f) => ({ fileName: f.fileName, base64: f.base64 })),
           }),
           redirect: 'follow',
           signal: controller.signal,
@@ -2652,7 +2889,11 @@ async function startServer() {
         typeof parsed.fileName === 'string' && parsed.fileName.trim() ? parsed.fileName.trim() : fileName;
       const safeFileUrl = sanitizeDriveFileUrl(parsed.fileUrl) || undefined;
       const prunedCount = typeof parsed.prunedCount === 'number' ? parsed.prunedCount : 0;
-      const successMsg = `Đã sao lưu thành công "${returnedFileName}" (${sizeKb} KB) vào thư mục Google Drive${
+      const savedExcelCount =
+        typeof parsed.excelCount === 'number' ? parsed.excelCount : excelFiles.length;
+      const successMsg = `Đã sao lưu thành công "${returnedFileName}"${
+        savedExcelCount > 0 ? ` + ${savedExcelCount} file Excel (.xlsx)` : ''
+      } (${sizeKb} KB) vào thư mục Google Drive${
         prunedCount > 0 ? ` • Đã tự dọn ${prunedCount} bản cũ` : ''
       }.`;
 
@@ -2679,7 +2920,7 @@ async function startServer() {
     } catch (err) {
       const errMsg =
         err instanceof Error && err.name === 'AbortError'
-          ? 'Quá thời gian kết nối Google Apps Script (30 giây). Vui lòng thử lại.'
+          ? 'Quá thời gian kết nối Google Apps Script (45 giây). Vui lòng thử lại.'
           : `Không thể gửi backup lên Google Drive: ${err instanceof Error ? err.message : String(err)}`;
       recordGDriveBackupHistory({
         timestamp: nowIso,
@@ -2727,6 +2968,9 @@ async function startServer() {
     const body = (req.body || {}) as Record<string, unknown>;
     if (typeof body.autoEnabled === 'boolean') {
       gdriveBackupState.autoEnabled = body.autoEnabled;
+    }
+    if (typeof body.includeModuleExcels === 'boolean') {
+      gdriveBackupState.includeModuleExcels = body.includeModuleExcels;
     }
     if (body.frequency === 'daily' || body.frequency === 'weekly' || body.frequency === 'monthly') {
       gdriveBackupState.frequency = body.frequency;
@@ -2846,7 +3090,11 @@ async function startServer() {
       mode: 'apps_script_pull',
       triggeredBy: 'Google Apps Script Trigger',
     });
-    const sizeKb = Math.max(1, Math.round(Buffer.byteLength(JSON.stringify(backupPayload), 'utf8') / 1024));
+    const excelFiles = gdriveBackupState.includeModuleExcels
+      ? buildModuleExcelFiles(workspaceStore.snapshot, vnNow.dateStr)
+      : [];
+    const jsonSizeKb = Math.max(1, Math.round(Buffer.byteLength(JSON.stringify(backupPayload), 'utf8') / 1024));
+    const sizeKb = jsonSizeKb + excelFiles.reduce((sum, f) => sum + f.sizeKb, 0);
 
     recordGDriveBackupHistory({
       timestamp: new Date().toISOString(),
@@ -2855,7 +3103,9 @@ async function startServer() {
       fileName,
       sizeKb,
       triggeredBy: 'Google Apps Script Trigger',
-      message: `Google Apps Script đã tự động kéo bản sao lưu "${fileName}" (${sizeKb} KB) theo lịch.`,
+      message: `Google Apps Script đã tự động kéo bản sao lưu "${fileName}"${
+        excelFiles.length > 0 ? ` + ${excelFiles.length} file Excel (.xlsx)` : ''
+      } (${sizeKb} KB) theo lịch.`,
     });
     await persistGDriveBackupState();
 
@@ -2863,9 +3113,11 @@ async function startServer() {
     return res.json({
       ok: true,
       fileName,
+      bundleStamp: vnNow.fileStamp,
       retentionCount: gdriveBackupState.retentionCount,
       sizeKb,
       backup: backupPayload,
+      excelFiles: excelFiles.map((f) => ({ fileName: f.fileName, base64: f.base64 })),
     });
   });
 

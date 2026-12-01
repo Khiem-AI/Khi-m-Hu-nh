@@ -79,6 +79,7 @@ interface GDriveBackupStatusResponse {
   workspaceUpdatedAt: string | null;
   state: {
     autoEnabled: boolean;
+    includeModuleExcels?: boolean;
     frequency: 'daily' | 'weekly' | 'monthly';
     time: string;
     retentionCount: number;
@@ -125,6 +126,7 @@ function buildGoogleAppsScriptSource(params: {
   const keepCount = Math.min(100, Math.max(5, Math.round(params.retentionCount || 30)));
   return `/**
  * FACILITY SYSTEM MANAGEMENT — TỰ ĐỘNG SAO LƯU 24/7 LÊN GOOGLE DRIVE
+ * Lưu đồng thời: 1 file JSON khôi phục toàn hệ thống + 6 file Excel (.xlsx) từng phân hệ
  * Hỗ trợ cả 2 chế độ:
  * 1) Push từ App/Server (bấm nút "Sao lưu lên Drive ngay" hoặc lịch máy chủ)
  * 2) Pull tự động theo Trigger Google Apps Script (chạy 24/7 kể cả khi Render Free ngủ đông)
@@ -136,9 +138,14 @@ const CONFIG = {
   APP_URL: '${safeAppUrl}',
   // Mã bí mật (>= 16 ký tự) — đặt GIỐNG HỆT biến GDRIVE_BACKUP_SECRET trên Render
   BACKUP_SECRET: 'THAY_BANG_MA_BI_MAT_IT_NHAT_16_KY_TU',
-  // Số bản backup tự động giữ lại gần nhất trong thư mục Drive (tự xóa bản cũ hơn)
+  // Số đợt backup gần nhất giữ lại trong thư mục Drive (tự xóa bản cũ hơn)
   MAX_FILES_TO_KEEP: ${keepCount},
+  // true: gom 1 file JSON + 6 file Excel của mỗi lần sao lưu vào 1 thư mục con theo ngày giờ (khuyên dùng)
+  // false: lưu phẳng tất cả file trực tiếp vào thư mục gốc
+  USE_DATE_SUBFOLDER: true,
 };
+
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 function getTargetFolder_() {
   if (!CONFIG.FOLDER_ID || CONFIG.FOLDER_ID.indexOf('DAN_FOLDER_ID') === 0) {
@@ -147,25 +154,78 @@ function getTargetFolder_() {
   return DriveApp.getFolderById(CONFIG.FOLDER_ID);
 }
 
-function pruneOldBackupFiles_(folder, maxKeep) {
-  const files = [];
-  const iter = folder.getFiles();
-  while (iter.hasNext()) {
-    const f = iter.next();
-    const name = f.getName();
-    if (/^FSM_(FULL|AUTO)_BACKUP_.*\\.json$/i.test(name)) {
-      files.push({ file: f, created: f.getDateCreated().getTime() });
+function pruneOldBackups_(rootFolder, maxKeep) {
+  let pruned = 0;
+
+  if (CONFIG.USE_DATE_SUBFOLDER) {
+    const folders = [];
+    const fIter = rootFolder.getFolders();
+    while (fIter.hasNext()) {
+      const sub = fIter.next();
+      if (/^FSM_BACKUP_/i.test(sub.getName())) {
+        folders.push({ item: sub, created: sub.getDateCreated().getTime() });
+      }
+    }
+    folders.sort(function (a, b) {
+      return b.created - a.created;
+    });
+    for (let i = maxKeep; i < folders.length; i++) {
+      folders[i].item.setTrashed(true);
+      pruned++;
     }
   }
-  files.sort(function (a, b) {
+
+  // Dọn các file JSON / Excel lưu phẳng (nếu có)
+  const flatJson = [];
+  const fileIter = rootFolder.getFiles();
+  while (fileIter.hasNext()) {
+    const f = fileIter.next();
+    if (/^FSM_(FULL|AUTO)_BACKUP_.*\\.json$/i.test(f.getName())) {
+      flatJson.push({ item: f, created: f.getDateCreated().getTime() });
+    }
+  }
+  flatJson.sort(function (a, b) {
     return b.created - a.created;
   });
-  let pruned = 0;
-  for (let i = maxKeep; i < files.length; i++) {
-    files[i].file.setTrashed(true);
+  for (let j = maxKeep; j < flatJson.length; j++) {
+    flatJson[j].item.setTrashed(true);
     pruned++;
   }
+
   return pruned;
+}
+
+function saveBackupBundle_(rootFolder, fileName, jsonText, excelFiles, bundleStamp, maxKeep) {
+  const stamp = bundleStamp || Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd_HH-mm');
+  const destFolder = CONFIG.USE_DATE_SUBFOLDER
+    ? rootFolder.createFolder('FSM_BACKUP_' + stamp)
+    : rootFolder;
+
+  const jsonFile = destFolder.createFile(fileName, jsonText, MimeType.PLAIN_TEXT);
+  let excelCount = 0;
+  let totalBytes = jsonFile.getSize();
+
+  if (Array.isArray(excelFiles)) {
+    for (let i = 0; i < excelFiles.length; i++) {
+      const ex = excelFiles[i];
+      if (!ex || !ex.fileName || !ex.base64) continue;
+      const bytes = Utilities.base64Decode(ex.base64);
+      const blob = Utilities.newBlob(bytes, XLSX_MIME, ex.fileName);
+      const createdExcel = destFolder.createFile(blob);
+      totalBytes += createdExcel.getSize();
+      excelCount++;
+    }
+  }
+
+  const prunedCount = pruneOldBackups_(rootFolder, Math.max(5, Math.min(100, maxKeep)));
+  return {
+    fileId: CONFIG.USE_DATE_SUBFOLDER ? destFolder.getId() : jsonFile.getId(),
+    fileName: CONFIG.USE_DATE_SUBFOLDER ? destFolder.getName() : jsonFile.getName(),
+    fileUrl: CONFIG.USE_DATE_SUBFOLDER ? destFolder.getUrl() : jsonFile.getUrl(),
+    excelCount: excelCount,
+    sizeKb: Math.max(1, Math.round(totalBytes / 1024)),
+    prunedCount: prunedCount,
+  };
 }
 
 // CHẾ ĐỘ 1: Nhận bản sao lưu đẩy từ App/Server (Deploy -> New deployment -> Web app)
@@ -183,21 +243,21 @@ function doPost(e) {
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
-    const folder = getTargetFolder_();
-    const stamp = Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd_HH-mm');
+    const rootFolder = getTargetFolder_();
+    const stamp = body.bundleStamp || Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd_HH-mm');
     const fileName = body.fileName || ('FSM_FULL_BACKUP_' + stamp + '.json');
-    const createdFile = folder.createFile(fileName, body.backupJson, MimeType.PLAIN_TEXT);
     const keep = Number(body.retentionCount) || CONFIG.MAX_FILES_TO_KEEP;
-    const prunedCount = pruneOldBackupFiles_(folder, Math.max(5, Math.min(100, keep)));
+    const saved = saveBackupBundle_(rootFolder, fileName, body.backupJson, body.excelFiles || [], stamp, keep);
 
     return ContentService.createTextOutput(
       JSON.stringify({
         ok: true,
-        fileId: createdFile.getId(),
-        fileName: createdFile.getName(),
-        fileUrl: createdFile.getUrl(),
-        sizeKb: Math.max(1, Math.round(createdFile.getSize() / 1024)),
-        prunedCount: prunedCount,
+        fileId: saved.fileId,
+        fileName: saved.fileName,
+        fileUrl: saved.fileUrl,
+        excelCount: saved.excelCount,
+        sizeKb: saved.sizeKb,
+        prunedCount: saved.prunedCount,
       })
     ).setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
@@ -230,21 +290,22 @@ function scheduledPullBackup() {
     throw new Error('Lỗi kéo sao lưu (HTTP ' + statusCode + '): ' + (payload.error || 'Không rõ nguyên nhân'));
   }
 
-  const folder = getTargetFolder_();
-  const stamp = Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd_HH-mm');
+  const rootFolder = getTargetFolder_();
+  const stamp = payload.bundleStamp || Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd_HH-mm');
   const fileName = payload.fileName || ('FSM_AUTO_BACKUP_' + stamp + '.json');
   const jsonText = JSON.stringify(payload.backup, null, 2);
-  const createdFile = folder.createFile(fileName, jsonText, MimeType.PLAIN_TEXT);
   const keep = Number(payload.retentionCount) || CONFIG.MAX_FILES_TO_KEEP;
-  const prunedCount = pruneOldBackupFiles_(folder, Math.max(5, Math.min(100, keep)));
+  const saved = saveBackupBundle_(rootFolder, fileName, jsonText, payload.excelFiles || [], stamp, keep);
 
   Logger.log(
     'Backup thành công: ' +
-      createdFile.getName() +
-      ' (' +
-      Math.max(1, Math.round(createdFile.getSize() / 1024)) +
+      saved.fileName +
+      ' (+ ' +
+      saved.excelCount +
+      ' file Excel, ' +
+      saved.sizeKb +
       ' KB) • Đã dọn ' +
-      prunedCount +
+      saved.prunedCount +
       ' bản cũ.'
   );
 }`;
@@ -299,6 +360,7 @@ export const BackupDataModal: React.FC<BackupDataModalProps> = ({
   const [gdriveSavingConfig, setGdriveSavingConfig] = useState(false);
   const [gdriveNotice, setGdriveNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [gdriveAutoEnabled, setGdriveAutoEnabled] = useState(true);
+  const [gdriveIncludeExcels, setGdriveIncludeExcels] = useState(true);
   const [gdriveFrequency, setGdriveFrequency] = useState<'daily' | 'weekly' | 'monthly'>('daily');
   const [gdriveTime, setGdriveTime] = useState('23:00');
   const [gdriveRetention, setGdriveRetention] = useState(30);
@@ -360,6 +422,7 @@ export const BackupDataModal: React.FC<BackupDataModalProps> = ({
       if (data.ok && data.state) {
         setGdriveStatus(data);
         setGdriveAutoEnabled(data.state.autoEnabled);
+        setGdriveIncludeExcels(data.state.includeModuleExcels !== false);
         setGdriveFrequency(data.state.frequency);
         setGdriveTime(data.state.time);
         setGdriveRetention(data.state.retentionCount);
@@ -434,6 +497,7 @@ export const BackupDataModal: React.FC<BackupDataModalProps> = ({
         headers: getServerAuthHeaders(true),
         body: JSON.stringify({
           autoEnabled: gdriveAutoEnabled,
+          includeModuleExcels: gdriveIncludeExcels,
           frequency: gdriveFrequency,
           time: gdriveTime,
           retentionCount: gdriveRetention,
@@ -1194,7 +1258,7 @@ export const BackupDataModal: React.FC<BackupDataModalProps> = ({
 
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300 block">
-                      Số Bản Giữ Lại Trên Drive
+                      Số Đợt Giữ Lại Trên Drive
                     </label>
                     <input
                       type="number"
@@ -1208,6 +1272,24 @@ export const BackupDataModal: React.FC<BackupDataModalProps> = ({
                     />
                   </div>
                 </div>
+
+                {/* Include Per-Module Excel Files Toggle */}
+                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/25 cursor-pointer text-xs">
+                  <input
+                    type="checkbox"
+                    checked={gdriveIncludeExcels}
+                    onChange={(e) => setGdriveIncludeExcels(e.target.checked)}
+                    className="mt-0.5 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <div>
+                    <div className="font-bold text-emerald-900 dark:text-emerald-300">
+                      Kèm 6 file Excel (.xlsx) từng phân hệ chung vào thư mục Google Drive
+                    </div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                      Tự động xuất và lưu kèm: Bảo trì &amp; Sửa chữa (4 sheets), Tickets sự vụ, Điện 10 ngày, Nước tháng, Vật tư phụ tùng và Danh mục thiết bị bên cạnh file JSON khôi phục.
+                    </div>
+                  </div>
+                </label>
 
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
                   <p className="text-[11px] text-slate-600 dark:text-slate-400">

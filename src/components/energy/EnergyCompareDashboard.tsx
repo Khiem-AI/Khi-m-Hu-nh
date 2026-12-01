@@ -14,6 +14,7 @@ import {
 import { TariffConfigModal } from './TariffConfigModal';
 import { Power10DaysModal } from './Power10DaysModal';
 import { ZoneEnergyAnalysisSection } from './ZoneEnergyAnalysisSection';
+import { ThreeYearMonthlyEnergyChart } from './ThreeYearMonthlyEnergyChart';
 import { SmartHorizontalScroll } from '../common/SmartHorizontalScroll';
 import {
   Zap,
@@ -2232,80 +2233,7 @@ export const EnergyCompareDashboard: React.FC<EnergyCompareDashboardProps> = ({ 
           </div>
 
           {/* Monthly Comparison Across 3 Years (Months 1 to 12) */}
-          <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
-              <div>
-                <h4 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-                  <BarChart3 className="w-4 h-4 text-cyan-400" />
-                  So Sánh Tổng Năng Lượng Theo Từng Tháng Qua 3 Năm (2024 - 2025 - 2026)
-                </h4>
-                <p className="text-xs text-slate-400">
-                  Biểu đồ so sánh sản lượng tiêu thụ kWh của từng tháng trong 3 năm
-                </p>
-              </div>
-              <div className="flex items-center gap-3 text-xs font-semibold">
-                <span className="flex items-center gap-1.5 text-slate-400">
-                  <span className="w-3 h-3 rounded-sm bg-slate-600"></span> 2024
-                </span>
-                <span className="flex items-center gap-1.5 text-cyan-400">
-                  <span className="w-3 h-3 rounded-sm bg-cyan-500"></span> 2025
-                </span>
-                <span className="flex items-center gap-1.5 text-indigo-400">
-                  <span className="w-3 h-3 rounded-sm bg-indigo-500"></span> 2026
-                </span>
-              </div>
-            </div>
-
-            {/* Monthly grouped bars */}
-            <div className="space-y-3">
-              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((m) => {
-                const val2024 = yearlyData.find((y) => y.year === 2024)?.monthlyTotals[m] || 0;
-                const val2025 = yearlyData.find((y) => y.year === 2025)?.monthlyTotals[m] || 0;
-                const val2026 = yearlyData.find((y) => y.year === 2026)?.monthlyTotals[m] || 0;
-                const maxVal = Math.max(val2024, val2025, val2026, 1);
-
-                return (
-                  <div key={m} className="p-2.5 rounded-xl bg-slate-800/40 border border-slate-700/60 space-y-1.5 text-xs">
-                    <div className="flex justify-between font-bold text-slate-300">
-                      <span>Tháng {m < 10 ? `0${m}` : m}</span>
-                      <span className="font-mono text-[11px] text-slate-400">
-                        2024: <span className="text-slate-300">{val2024 ? val2024.toLocaleString('vi-VN') : '-'}</span> |{' '}
-                        2025: <span className="text-cyan-400">{val2025 ? val2025.toLocaleString('vi-VN') : '-'}</span> |{' '}
-                        2026: <span className="text-indigo-400">{val2026 ? val2026.toLocaleString('vi-VN') : '-'}</span> kWh
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-2 h-2.5 rounded-full bg-slate-900 overflow-hidden">
-                      {/* 2024 */}
-                      <div className="h-full bg-slate-800 rounded-full overflow-hidden flex">
-                        <div
-                          style={{ width: `${(val2024 / maxVal) * 100}%` }}
-                          className="h-full bg-slate-600 rounded-full"
-                          title={`2024 - T${m}: ${val2024.toLocaleString()} kWh`}
-                        ></div>
-                      </div>
-                      {/* 2025 */}
-                      <div className="h-full bg-slate-800 rounded-full overflow-hidden flex">
-                        <div
-                          style={{ width: `${(val2025 / maxVal) * 100}%` }}
-                          className="h-full bg-cyan-500 rounded-full"
-                          title={`2025 - T${m}: ${val2025.toLocaleString()} kWh`}
-                        ></div>
-                      </div>
-                      {/* 2026 */}
-                      <div className="h-full bg-slate-800 rounded-full overflow-hidden flex">
-                        <div
-                          style={{ width: `${(val2026 / maxVal) * 100}%` }}
-                          className="h-full bg-indigo-500 rounded-full"
-                          title={`2026 - T${m}: ${val2026.toLocaleString()} kWh`}
-                        ></div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          <ThreeYearMonthlyEnergyChart yearlyData={yearlyData} theme={theme} />
         </div>
       )}
 
