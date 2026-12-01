@@ -2292,6 +2292,617 @@ async function startServer() {
     }
   );
 
+  // --- Automated Google Drive Backup (Google Apps Script Push + Scheduled Pull for 24/7 Render) ---
+  interface GDriveBackupHistoryItem {
+    id: string;
+    timestamp: string;
+    mode: 'manual_push' | 'scheduled_push' | 'apps_script_pull';
+    status: 'success' | 'error';
+    fileName?: string;
+    fileUrl?: string;
+    sizeKb?: number;
+    triggeredBy: string;
+    message: string;
+  }
+
+  interface GDriveBackupState {
+    autoEnabled: boolean;
+    frequency: 'daily' | 'weekly' | 'monthly';
+    time: string; // HH:mm in Asia/Ho_Chi_Minh
+    retentionCount: number;
+    lastScheduledRunKey: string | null;
+    lastBackupAt: string | null;
+    lastBackupStatus: 'idle' | 'success' | 'error';
+    lastBackupMode: 'manual_push' | 'scheduled_push' | 'apps_script_pull' | null;
+    lastBackupFileName: string | null;
+    lastBackupFileUrl: string | null;
+    lastBackupSizeKb: number | null;
+    lastBackupMessage: string | null;
+    history: GDriveBackupHistoryItem[];
+  }
+
+  const gdriveBackupState: GDriveBackupState = {
+    autoEnabled: true,
+    frequency: 'daily',
+    time: '23:00',
+    retentionCount: 30,
+    lastScheduledRunKey: null,
+    lastBackupAt: null,
+    lastBackupStatus: 'idle',
+    lastBackupMode: null,
+    lastBackupFileName: null,
+    lastBackupFileUrl: null,
+    lastBackupSizeKb: null,
+    lastBackupMessage: null,
+    history: [],
+  };
+
+  let inFlightGDriveBackup = false;
+  const gdrivePullRateLimits = new Map<string, { count: number; resetAt: number }>();
+
+  function validateAppsScriptWebhookUrl(
+    rawUrl: string
+  ): { ok: true; url: string } | { ok: false; error: string } {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+      return { ok: false, error: 'Chưa cấu hình biến môi trường GDRIVE_BACKUP_WEBHOOK_URL trên máy chủ.' };
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return { ok: false, error: 'GDRIVE_BACKUP_WEBHOOK_URL không phải URL hợp lệ.' };
+    }
+    if (parsed.protocol !== 'https:') {
+      return { ok: false, error: 'Webhook Google Apps Script bắt buộc phải dùng HTTPS.' };
+    }
+    if (parsed.hostname.toLowerCase() !== 'script.google.com') {
+      return {
+        ok: false,
+        error: 'GDRIVE_BACKUP_WEBHOOK_URL chỉ chấp nhận tên miền chính thức script.google.com.',
+      };
+    }
+    if (!parsed.pathname.startsWith('/macros/') || !/\/exec$/i.test(parsed.pathname)) {
+      return {
+        ok: false,
+        error: 'URL Google Apps Script phải là link Web App đã Deploy (kết thúc bằng /exec).',
+      };
+    }
+    return { ok: true, url: parsed.toString() };
+  }
+
+  function sanitizeDriveFileUrl(rawUrl: unknown): string | null {
+    if (typeof rawUrl !== 'string') return null;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'drive.google.com') {
+        return parsed.toString();
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  function verifyGDriveBackupSecret(provided: string, expected: string): boolean {
+    const cleanProvided = provided.trim();
+    const cleanExpected = expected.trim();
+    if (cleanExpected.length < 16 || cleanProvided.length < 16) {
+      return false;
+    }
+    const a = crypto.createHash('sha256').update(cleanProvided).digest();
+    const b = crypto.createHash('sha256').update(cleanExpected).digest();
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  function getVietnamNowParts(): {
+    year: number;
+    month: number;
+    day: number;
+    hour: number;
+    minute: number;
+    weekday: number; // 0=Sun..6=Sat
+    dateStr: string;
+    fileStamp: string;
+  } {
+    const now = new Date();
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      weekday: 'short',
+      hour12: false,
+    }).formatToParts(now);
+
+    const getVal = (t: string) => parts.find((p) => p.type === t)?.value || '';
+    const year = Number(getVal('year')) || now.getFullYear();
+    const month = Number(getVal('month')) || now.getMonth() + 1;
+    const day = Number(getVal('day')) || now.getDate();
+    const rawHour = Number(getVal('hour'));
+    const hour = Number.isFinite(rawHour) ? rawHour % 24 : now.getHours();
+    const minute = Number(getVal('minute')) || now.getMinutes();
+    const wkMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+    const weekday = wkMap[getVal('weekday')] ?? now.getDay();
+
+    const mm = String(month).padStart(2, '0');
+    const dd = String(day).padStart(2, '0');
+    const hh = String(hour).padStart(2, '0');
+    const min = String(minute).padStart(2, '0');
+    return {
+      year,
+      month,
+      day,
+      hour,
+      minute,
+      weekday,
+      dateStr: `${year}-${mm}-${dd}`,
+      fileStamp: `${year}-${mm}-${dd}_${hh}-${min}`,
+    };
+  }
+
+  async function persistGDriveBackupState(): Promise<void> {
+    try {
+      await atomicWriteJson('gdrive-backup-state.json', gdriveBackupState);
+    } catch {
+      // Non-fatal on read-only environments
+    }
+  }
+
+  async function loadGDriveBackupState(): Promise<void> {
+    try {
+      const raw = await fs.readFile(resolveServerDataFile('gdrive-backup-state.json'), 'utf8');
+      const parsed = JSON.parse(raw) as Partial<GDriveBackupState>;
+      if (typeof parsed.autoEnabled === 'boolean') gdriveBackupState.autoEnabled = parsed.autoEnabled;
+      if (parsed.frequency === 'daily' || parsed.frequency === 'weekly' || parsed.frequency === 'monthly') {
+        gdriveBackupState.frequency = parsed.frequency;
+      }
+      if (typeof parsed.time === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(parsed.time)) {
+        gdriveBackupState.time = parsed.time;
+      }
+      if (typeof parsed.retentionCount === 'number' && Number.isFinite(parsed.retentionCount)) {
+        gdriveBackupState.retentionCount = Math.min(100, Math.max(5, Math.round(parsed.retentionCount)));
+      }
+      if (typeof parsed.lastScheduledRunKey === 'string') {
+        gdriveBackupState.lastScheduledRunKey = parsed.lastScheduledRunKey;
+      }
+      if (typeof parsed.lastBackupAt === 'string') gdriveBackupState.lastBackupAt = parsed.lastBackupAt;
+      if (
+        parsed.lastBackupStatus === 'idle' ||
+        parsed.lastBackupStatus === 'success' ||
+        parsed.lastBackupStatus === 'error'
+      ) {
+        gdriveBackupState.lastBackupStatus = parsed.lastBackupStatus;
+      }
+      if (
+        parsed.lastBackupMode === 'manual_push' ||
+        parsed.lastBackupMode === 'scheduled_push' ||
+        parsed.lastBackupMode === 'apps_script_pull'
+      ) {
+        gdriveBackupState.lastBackupMode = parsed.lastBackupMode;
+      }
+      if (typeof parsed.lastBackupFileName === 'string') gdriveBackupState.lastBackupFileName = parsed.lastBackupFileName;
+      if (typeof parsed.lastBackupFileUrl === 'string') {
+        gdriveBackupState.lastBackupFileUrl = sanitizeDriveFileUrl(parsed.lastBackupFileUrl);
+      }
+      if (typeof parsed.lastBackupSizeKb === 'number') gdriveBackupState.lastBackupSizeKb = parsed.lastBackupSizeKb;
+      if (typeof parsed.lastBackupMessage === 'string') gdriveBackupState.lastBackupMessage = parsed.lastBackupMessage;
+      if (Array.isArray(parsed.history)) {
+        gdriveBackupState.history = parsed.history.slice(0, 20);
+      }
+    } catch {
+      // Fresh server start — defaults apply
+    }
+  }
+
+  await loadGDriveBackupState();
+
+  function recordGDriveBackupHistory(entry: Omit<GDriveBackupHistoryItem, 'id'>): void {
+    const safeUrl = sanitizeDriveFileUrl(entry.fileUrl) || undefined;
+    const item: GDriveBackupHistoryItem = {
+      id: `GDB-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      ...entry,
+      fileUrl: safeUrl,
+    };
+    gdriveBackupState.lastBackupAt = item.timestamp;
+    gdriveBackupState.lastBackupStatus = item.status;
+    gdriveBackupState.lastBackupMode = item.mode;
+    if (item.fileName) gdriveBackupState.lastBackupFileName = item.fileName;
+    if (safeUrl) gdriveBackupState.lastBackupFileUrl = safeUrl;
+    if (typeof item.sizeKb === 'number') gdriveBackupState.lastBackupSizeKb = item.sizeKb;
+    gdriveBackupState.lastBackupMessage = item.message;
+    gdriveBackupState.history = [item, ...gdriveBackupState.history].slice(0, 20);
+  }
+
+  function buildServerBackupPayload(
+    sourceSnapshot: Record<string, unknown>,
+    meta: { mode: string; triggeredBy: string }
+  ): Record<string, unknown> {
+    const clean = stripEmployeePasswords(sourceSnapshot);
+    const arrLen = (key: string) => (Array.isArray(clean[key]) ? (clean[key] as unknown[]).length : 0);
+    return {
+      version: 'FSM_BACKUP_V1',
+      exportedAt: new Date().toISOString(),
+      backupSource: meta.mode,
+      triggeredBy: meta.triggeredBy,
+      workspaceRevision: workspaceStore.revision,
+      metadata: {
+        totalTickets: arrLen('tickets'),
+        totalSpareParts: arrLen('spareParts'),
+        totalEquipment: arrLen('equipment'),
+        totalPower10Days: arrLen('power10Days'),
+        totalWaterMonths: arrLen('waterMonthly'),
+        totalEmployees: arrLen('employees'),
+        totalMeterReadings: arrLen('meterReadings'),
+        totalDocuments: arrLen('documents'),
+        totalProjects: arrLen('projects'),
+        totalSafetyInspections: arrLen('safetyInspections'),
+        totalTools: arrLen('tools'),
+      },
+      ...clean,
+    };
+  }
+
+  function getGDriveEnvStatus() {
+    const webhookRaw = (process.env.GDRIVE_BACKUP_WEBHOOK_URL || '').trim();
+    const secretRaw = (process.env.GDRIVE_BACKUP_SECRET || '').trim();
+    const webhookValidation = webhookRaw ? validateAppsScriptWebhookUrl(webhookRaw) : { ok: false as const, error: '' };
+    return {
+      webhookConfigured: Boolean(webhookRaw),
+      webhookValid: webhookValidation.ok,
+      webhookError: webhookRaw && !webhookValidation.ok ? webhookValidation.error : null,
+      secretConfigured: Boolean(secretRaw),
+      secretLengthOk: secretRaw.length >= 16,
+      readyForPush: webhookValidation.ok && secretRaw.length >= 16,
+      readyForPull: secretRaw.length >= 16,
+    };
+  }
+
+  async function pushBackupToGoogleDrive(
+    sourceSnapshot: Record<string, unknown>,
+    options: { mode: 'manual_push' | 'scheduled_push'; triggeredBy: string }
+  ): Promise<{
+    ok: boolean;
+    fileName?: string;
+    fileUrl?: string;
+    sizeKb?: number;
+    prunedCount?: number;
+    message: string;
+  }> {
+    if (inFlightGDriveBackup) {
+      return { ok: false, message: 'Đang có tiến trình sao lưu lên Google Drive khác đang chạy, vui lòng đợi vài giây.' };
+    }
+    const webhookValidation = validateAppsScriptWebhookUrl(process.env.GDRIVE_BACKUP_WEBHOOK_URL || '');
+    if (!webhookValidation.ok) {
+      return { ok: false, message: webhookValidation.error };
+    }
+    const secret = (process.env.GDRIVE_BACKUP_SECRET || '').trim();
+    if (secret.length < 16) {
+      return {
+        ok: false,
+        message: 'Biến môi trường GDRIVE_BACKUP_SECRET chưa được cấu hình hoặc ngắn hơn 16 ký tự.',
+      };
+    }
+
+    inFlightGDriveBackup = true;
+    const nowIso = new Date().toISOString();
+    const vnNow = getVietnamNowParts();
+    const filePrefix = options.mode === 'scheduled_push' ? 'FSM_AUTO_BACKUP' : 'FSM_FULL_BACKUP';
+    const fileName = `${filePrefix}_${vnNow.fileStamp}.json`;
+
+    try {
+      const backupPayload = buildServerBackupPayload(sourceSnapshot, options);
+      const serializedBackup = JSON.stringify(backupPayload, null, 2);
+      const sizeKb = Math.max(1, Math.round(Buffer.byteLength(serializedBackup, 'utf8') / 1024));
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 30000);
+      let response: Response;
+      try {
+        response = await fetch(webhookValidation.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'upload_backup',
+            secret,
+            fileName,
+            retentionCount: gdriveBackupState.retentionCount,
+            mode: options.mode,
+            triggeredBy: options.triggeredBy,
+            backupJson: serializedBackup,
+          }),
+          redirect: 'follow',
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+
+      const rawText = await response.text();
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        // Apps Script may return HTML error page if deployment permissions are wrong
+      }
+
+      if (!response.ok || parsed.ok !== true) {
+        const errMsg =
+          typeof parsed.error === 'string' && parsed.error.trim()
+            ? parsed.error.trim()
+            : `Google Apps Script trả về lỗi HTTP ${response.status}. Kiểm tra lại quyền Web App (Who has access: Anyone) và mã GDRIVE_BACKUP_SECRET.`;
+        recordGDriveBackupHistory({
+          timestamp: nowIso,
+          mode: options.mode,
+          status: 'error',
+          fileName,
+          sizeKb,
+          triggeredBy: options.triggeredBy,
+          message: errMsg,
+        });
+        await persistGDriveBackupState();
+        return { ok: false, message: errMsg };
+      }
+
+      const returnedFileName =
+        typeof parsed.fileName === 'string' && parsed.fileName.trim() ? parsed.fileName.trim() : fileName;
+      const safeFileUrl = sanitizeDriveFileUrl(parsed.fileUrl) || undefined;
+      const prunedCount = typeof parsed.prunedCount === 'number' ? parsed.prunedCount : 0;
+      const successMsg = `Đã sao lưu thành công "${returnedFileName}" (${sizeKb} KB) vào thư mục Google Drive${
+        prunedCount > 0 ? ` • Đã tự dọn ${prunedCount} bản cũ` : ''
+      }.`;
+
+      recordGDriveBackupHistory({
+        timestamp: nowIso,
+        mode: options.mode,
+        status: 'success',
+        fileName: returnedFileName,
+        fileUrl: safeFileUrl,
+        sizeKb,
+        triggeredBy: options.triggeredBy,
+        message: successMsg,
+      });
+      await persistGDriveBackupState();
+
+      return {
+        ok: true,
+        fileName: returnedFileName,
+        fileUrl: safeFileUrl,
+        sizeKb,
+        prunedCount,
+        message: successMsg,
+      };
+    } catch (err) {
+      const errMsg =
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Quá thời gian kết nối Google Apps Script (30 giây). Vui lòng thử lại.'
+          : `Không thể gửi backup lên Google Drive: ${err instanceof Error ? err.message : String(err)}`;
+      recordGDriveBackupHistory({
+        timestamp: nowIso,
+        mode: options.mode,
+        status: 'error',
+        fileName,
+        triggeredBy: options.triggeredBy,
+        message: errMsg,
+      });
+      await persistGDriveBackupState();
+      return { ok: false, message: errMsg };
+    } finally {
+      inFlightGDriveBackup = false;
+    }
+  }
+
+  app.get('/api/backup/gdrive/status', (req, res) => {
+    const session = authenticateRequest(req, false);
+    if (!session) {
+      return res.status(401).json({ ok: false, error: 'Chưa đăng nhập phiên máy chủ.' });
+    }
+    if (!isStrictAdminSession(session)) {
+      return res.status(403).json({ ok: false, error: 'Chỉ quản trị viên mới có quyền xem cấu hình sao lưu.' });
+    }
+    const envStatus = getGDriveEnvStatus();
+    return res.json({
+      ok: true,
+      env: envStatus,
+      hasServerSnapshot: Boolean(workspaceStore.snapshot),
+      workspaceRevision: workspaceStore.revision,
+      workspaceUpdatedAt: workspaceStore.updatedAt,
+      state: gdriveBackupState,
+    });
+  });
+
+  app.post('/api/backup/gdrive/config', async (req, res) => {
+    const session = authenticateRequest(req, true);
+    if (!session) {
+      return res.status(401).json({ ok: false, error: 'Phiên đăng nhập không hợp lệ.' });
+    }
+    if (!isStrictAdminSession(session)) {
+      return res.status(403).json({ ok: false, error: 'Chỉ quản trị viên mới có quyền chỉnh lịch sao lưu.' });
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    if (typeof body.autoEnabled === 'boolean') {
+      gdriveBackupState.autoEnabled = body.autoEnabled;
+    }
+    if (body.frequency === 'daily' || body.frequency === 'weekly' || body.frequency === 'monthly') {
+      gdriveBackupState.frequency = body.frequency;
+    }
+    if (typeof body.time === 'string') {
+      const trimmedTime = body.time.trim();
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(trimmedTime)) {
+        return res.status(400).json({ ok: false, error: 'Giờ chạy không hợp lệ (định dạng HH:mm).' });
+      }
+      gdriveBackupState.time = trimmedTime;
+    }
+    if (typeof body.retentionCount === 'number' && Number.isFinite(body.retentionCount)) {
+      gdriveBackupState.retentionCount = Math.min(100, Math.max(5, Math.round(body.retentionCount)));
+    }
+
+    await persistGDriveBackupState();
+    return res.json({
+      ok: true,
+      message: 'Đã lưu lịch tự động sao lưu Google Drive trên máy chủ.',
+      env: getGDriveEnvStatus(),
+      state: gdriveBackupState,
+    });
+  });
+
+  app.post('/api/backup/gdrive/trigger', async (req, res) => {
+    const session = authenticateRequest(req, true);
+    if (!session) {
+      return res.status(401).json({ ok: false, error: 'Phiên đăng nhập không hợp lệ.' });
+    }
+    if (!isStrictAdminSession(session)) {
+      return res.status(403).json({ ok: false, error: 'Chỉ quản trị viên mới có quyền sao lưu Google Drive.' });
+    }
+
+    const body = (req.body || {}) as { backupSnapshot?: Record<string, unknown> };
+    const clientSnapshot =
+      body.backupSnapshot && typeof body.backupSnapshot === 'object' ? body.backupSnapshot : null;
+    const sourceSnapshot = clientSnapshot || workspaceStore.snapshot;
+
+    if (!sourceSnapshot) {
+      return res.status(409).json({
+        ok: false,
+        error: 'Chưa có dữ liệu hệ thống để sao lưu. Vui lòng đồng bộ dữ liệu trước.',
+      });
+    }
+
+    const result = await pushBackupToGoogleDrive(sourceSnapshot, {
+      mode: 'manual_push',
+      triggeredBy: `${session.tenNhanVien} (${session.maNhanVien})`,
+    });
+
+    if (!result.ok) {
+      return res.status(400).json({
+        ok: false,
+        error: result.message,
+        env: getGDriveEnvStatus(),
+        state: gdriveBackupState,
+      });
+    }
+
+    return res.json({
+      ...result,
+      env: getGDriveEnvStatus(),
+      state: gdriveBackupState,
+    });
+  });
+
+  // Machine-to-machine Pull Endpoint for Google Apps Script Time-Driven Trigger (runs 24/7 even on Render Free)
+  app.get('/api/backup/gdrive/pull', async (req, res) => {
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
+      .split(',')[0]
+      .trim();
+    const nowMs = Date.now();
+    const rl = gdrivePullRateLimits.get(ip);
+    if (rl && rl.resetAt > nowMs) {
+      if (rl.count >= 12) {
+        return res.status(429).json({ ok: false, error: 'Quá nhiều yêu cầu kéo sao lưu. Thử lại sau.' });
+      }
+      rl.count += 1;
+    } else {
+      gdrivePullRateLimits.set(ip, { count: 1, resetAt: nowMs + 10 * 60 * 1000 });
+    }
+
+    const expectedSecret = (process.env.GDRIVE_BACKUP_SECRET || '').trim();
+    if (expectedSecret.length < 16) {
+      return res.status(503).json({
+        ok: false,
+        error: 'Máy chủ chưa cấu hình GDRIVE_BACKUP_SECRET (tối thiểu 16 ký tự).',
+      });
+    }
+
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const bearerSecret = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const headerSecret = typeof req.headers['x-backup-secret'] === 'string' ? req.headers['x-backup-secret'].trim() : '';
+    const providedSecret = headerSecret || bearerSecret;
+
+    if (!providedSecret || !verifyGDriveBackupSecret(providedSecret, expectedSecret)) {
+      return res.status(401).json({ ok: false, error: 'Mã xác thực sao lưu không hợp lệ.' });
+    }
+
+    if (!workspaceStore.snapshot) {
+      const errMsg =
+        'Máy chủ vừa khởi động lại và chưa có bản dữ liệu trên đĩa. Hãy gắn Render Persistent Disk (CMMS_DATA_DIR) hoặc mở web bằng tài khoản Admin 1 lần để nạp dữ liệu từ Cloud.';
+      recordGDriveBackupHistory({
+        timestamp: new Date().toISOString(),
+        mode: 'apps_script_pull',
+        status: 'error',
+        triggeredBy: 'Google Apps Script Trigger',
+        message: errMsg,
+      });
+      await persistGDriveBackupState();
+      return res.status(503).json({ ok: false, code: 'WORKSPACE_NOT_HYDRATED', error: errMsg });
+    }
+
+    const vnNow = getVietnamNowParts();
+    const fileName = `FSM_AUTO_BACKUP_${vnNow.fileStamp}.json`;
+    const backupPayload = buildServerBackupPayload(workspaceStore.snapshot, {
+      mode: 'apps_script_pull',
+      triggeredBy: 'Google Apps Script Trigger',
+    });
+    const sizeKb = Math.max(1, Math.round(Buffer.byteLength(JSON.stringify(backupPayload), 'utf8') / 1024));
+
+    recordGDriveBackupHistory({
+      timestamp: new Date().toISOString(),
+      mode: 'apps_script_pull',
+      status: 'success',
+      fileName,
+      sizeKb,
+      triggeredBy: 'Google Apps Script Trigger',
+      message: `Google Apps Script đã tự động kéo bản sao lưu "${fileName}" (${sizeKb} KB) theo lịch.`,
+    });
+    await persistGDriveBackupState();
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      ok: true,
+      fileName,
+      retentionCount: gdriveBackupState.retentionCount,
+      sizeKb,
+      backup: backupPayload,
+    });
+  });
+
+  // Built-in background server scheduler (checks Vietnam time every 60s)
+  const gdriveSchedulerInterval = setInterval(() => {
+    if (!gdriveBackupState.autoEnabled || inFlightGDriveBackup) return;
+    if (!workspaceStore.snapshot) return;
+    const envStatus = getGDriveEnvStatus();
+    if (!envStatus.readyForPush) return;
+
+    const vnNow = getVietnamNowParts();
+    const [targetHourStr, targetMinStr] = gdriveBackupState.time.split(':');
+    const targetHour = Number(targetHourStr);
+    const targetMin = Number(targetMinStr);
+    if (!Number.isFinite(targetHour) || !Number.isFinite(targetMin)) return;
+
+    const nowTotalMin = vnNow.hour * 60 + vnNow.minute;
+    const targetTotalMin = targetHour * 60 + targetMin;
+    if (nowTotalMin < targetTotalMin || nowTotalMin > targetTotalMin + 5) return;
+
+    if (gdriveBackupState.frequency === 'weekly' && vnNow.weekday !== 5) return;
+    if (gdriveBackupState.frequency === 'monthly' && vnNow.day !== 28) return;
+
+    const runKey =
+      gdriveBackupState.frequency === 'monthly'
+        ? `${vnNow.year}-${String(vnNow.month).padStart(2, '0')}`
+        : vnNow.dateStr;
+    if (gdriveBackupState.lastScheduledRunKey === runKey) return;
+
+    gdriveBackupState.lastScheduledRunKey = runKey;
+    void pushBackupToGoogleDrive(workspaceStore.snapshot, {
+      mode: 'scheduled_push',
+      triggeredBy: `Lịch tự động máy chủ (${gdriveBackupState.time} GMT+7)`,
+    });
+  }, 60 * 1000);
+  gdriveSchedulerInterval.unref?.();
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

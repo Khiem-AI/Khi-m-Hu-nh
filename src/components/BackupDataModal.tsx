@@ -21,6 +21,12 @@ import {
   FileCode2,
   Copy,
   Check,
+  Send,
+  ShieldCheck,
+  FolderOpen,
+  History,
+  Loader2,
+  Save,
 } from 'lucide-react';
 
 interface BackupDataModalProps {
@@ -45,6 +51,205 @@ interface LocalSnapshot {
 
 type PendingConfirmAction = { type: 'restore_snapshot'; snapshot: LocalSnapshot };
 
+interface GDriveBackupHistoryItem {
+  id: string;
+  timestamp: string;
+  mode: 'manual_push' | 'scheduled_push' | 'apps_script_pull';
+  status: 'success' | 'error';
+  fileName?: string;
+  fileUrl?: string;
+  sizeKb?: number;
+  triggeredBy: string;
+  message: string;
+}
+
+interface GDriveBackupStatusResponse {
+  ok: boolean;
+  env: {
+    webhookConfigured: boolean;
+    webhookValid: boolean;
+    webhookError: string | null;
+    secretConfigured: boolean;
+    secretLengthOk: boolean;
+    readyForPush: boolean;
+    readyForPull: boolean;
+  };
+  hasServerSnapshot: boolean;
+  workspaceRevision: number;
+  workspaceUpdatedAt: string | null;
+  state: {
+    autoEnabled: boolean;
+    frequency: 'daily' | 'weekly' | 'monthly';
+    time: string;
+    retentionCount: number;
+    lastScheduledRunKey: string | null;
+    lastBackupAt: string | null;
+    lastBackupStatus: 'idle' | 'success' | 'error';
+    lastBackupMode: 'manual_push' | 'scheduled_push' | 'apps_script_pull' | null;
+    lastBackupFileName: string | null;
+    lastBackupFileUrl: string | null;
+    lastBackupSizeKb: number | null;
+    lastBackupMessage: string | null;
+    history: GDriveBackupHistoryItem[];
+  };
+}
+
+function extractDriveFolderId(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'DAN_FOLDER_ID_GOOGLE_DRIVE_CUA_BAN';
+  const match = trimmed.match(/\/folders\/([a-zA-Z0-9_-]+)/);
+  if (match && match[1]) return match[1];
+  const idParam = trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (idParam && idParam[1]) return idParam[1];
+  const cleaned = trimmed.replace(/[^a-zA-Z0-9_-]/g, '');
+  return cleaned || 'DAN_FOLDER_ID_GOOGLE_DRIVE_CUA_BAN';
+}
+
+function isSafeDriveUrl(url?: string | null): url is string {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'drive.google.com';
+  } catch {
+    return false;
+  }
+}
+
+function buildGoogleAppsScriptSource(params: {
+  folderId: string;
+  appUrl: string;
+  retentionCount: number;
+}): string {
+  const safeFolderId = params.folderId.replace(/['"\\]/g, '');
+  const safeAppUrl = params.appUrl.trim().replace(/\/+$/, '').replace(/['"\\]/g, '');
+  const keepCount = Math.min(100, Math.max(5, Math.round(params.retentionCount || 30)));
+  return `/**
+ * FACILITY SYSTEM MANAGEMENT — TỰ ĐỘNG SAO LƯU 24/7 LÊN GOOGLE DRIVE
+ * Hỗ trợ cả 2 chế độ:
+ * 1) Push từ App/Server (bấm nút "Sao lưu lên Drive ngay" hoặc lịch máy chủ)
+ * 2) Pull tự động theo Trigger Google Apps Script (chạy 24/7 kể cả khi Render Free ngủ đông)
+ */
+const CONFIG = {
+  // ID thư mục Google Drive đích (lấy từ link https://drive.google.com/drive/folders/<FOLDER_ID>)
+  FOLDER_ID: '${safeFolderId}',
+  // URL ứng dụng của bạn trên Render (không có dấu / ở cuối)
+  APP_URL: '${safeAppUrl}',
+  // Mã bí mật (>= 16 ký tự) — đặt GIỐNG HỆT biến GDRIVE_BACKUP_SECRET trên Render
+  BACKUP_SECRET: 'THAY_BANG_MA_BI_MAT_IT_NHAT_16_KY_TU',
+  // Số bản backup tự động giữ lại gần nhất trong thư mục Drive (tự xóa bản cũ hơn)
+  MAX_FILES_TO_KEEP: ${keepCount},
+};
+
+function getTargetFolder_() {
+  if (!CONFIG.FOLDER_ID || CONFIG.FOLDER_ID.indexOf('DAN_FOLDER_ID') === 0) {
+    throw new Error('Chưa điền FOLDER_ID thư mục Google Drive trong CONFIG.');
+  }
+  return DriveApp.getFolderById(CONFIG.FOLDER_ID);
+}
+
+function pruneOldBackupFiles_(folder, maxKeep) {
+  const files = [];
+  const iter = folder.getFiles();
+  while (iter.hasNext()) {
+    const f = iter.next();
+    const name = f.getName();
+    if (/^FSM_(FULL|AUTO)_BACKUP_.*\\.json$/i.test(name)) {
+      files.push({ file: f, created: f.getDateCreated().getTime() });
+    }
+  }
+  files.sort(function (a, b) {
+    return b.created - a.created;
+  });
+  let pruned = 0;
+  for (let i = maxKeep; i < files.length; i++) {
+    files[i].file.setTrashed(true);
+    pruned++;
+  }
+  return pruned;
+}
+
+// CHẾ ĐỘ 1: Nhận bản sao lưu đẩy từ App/Server (Deploy -> New deployment -> Web app)
+function doPost(e) {
+  try {
+    const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (!body.secret || body.secret !== CONFIG.BACKUP_SECRET) {
+      return ContentService.createTextOutput(
+        JSON.stringify({ ok: false, error: 'Sai mã xác thực BACKUP_SECRET.' })
+      ).setMimeType(ContentService.MimeType.JSON);
+    }
+    if (!body.backupJson) {
+      return ContentService.createTextOutput(
+        JSON.stringify({ ok: false, error: 'Thiếu nội dung dữ liệu backupJson.' })
+      ).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    const folder = getTargetFolder_();
+    const stamp = Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd_HH-mm');
+    const fileName = body.fileName || ('FSM_FULL_BACKUP_' + stamp + '.json');
+    const createdFile = folder.createFile(fileName, body.backupJson, MimeType.PLAIN_TEXT);
+    const keep = Number(body.retentionCount) || CONFIG.MAX_FILES_TO_KEEP;
+    const prunedCount = pruneOldBackupFiles_(folder, Math.max(5, Math.min(100, keep)));
+
+    return ContentService.createTextOutput(
+      JSON.stringify({
+        ok: true,
+        fileId: createdFile.getId(),
+        fileName: createdFile.getName(),
+        fileUrl: createdFile.getUrl(),
+        sizeKb: Math.max(1, Math.round(createdFile.getSize() / 1024)),
+        prunedCount: prunedCount,
+      })
+    ).setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService.createTextOutput(
+      JSON.stringify({ ok: false, error: String(err && err.message ? err.message : err) })
+    ).setMimeType(ContentService.MimeType.JSON);
+  }
+}
+
+// CHẾ ĐỘ 2: Tự động kéo backup theo lịch (Gắn Trigger -> Time-driven -> Day timer -> 23h-00h)
+// Chạy 24/7 ngay cả khi Render gói Free đang ngủ đông
+function scheduledPullBackup() {
+  const endpoint = CONFIG.APP_URL.replace(/\\/+$/, '') + '/api/backup/gdrive/pull';
+  const options = {
+    method: 'get',
+    headers: { 'X-Backup-Secret': CONFIG.BACKUP_SECRET },
+    muteHttpExceptions: true,
+  };
+
+  // Thử tối đa 2 lần để đánh thức Render Free nếu server đang ngủ đông
+  let response = UrlFetchApp.fetch(endpoint, options);
+  if (response.getResponseCode() >= 500) {
+    Utilities.sleep(15000);
+    response = UrlFetchApp.fetch(endpoint, options);
+  }
+
+  const statusCode = response.getResponseCode();
+  const payload = JSON.parse(response.getContentText() || '{}');
+  if (statusCode !== 200 || !payload.ok || !payload.backup) {
+    throw new Error('Lỗi kéo sao lưu (HTTP ' + statusCode + '): ' + (payload.error || 'Không rõ nguyên nhân'));
+  }
+
+  const folder = getTargetFolder_();
+  const stamp = Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd_HH-mm');
+  const fileName = payload.fileName || ('FSM_AUTO_BACKUP_' + stamp + '.json');
+  const jsonText = JSON.stringify(payload.backup, null, 2);
+  const createdFile = folder.createFile(fileName, jsonText, MimeType.PLAIN_TEXT);
+  const keep = Number(payload.retentionCount) || CONFIG.MAX_FILES_TO_KEEP;
+  const prunedCount = pruneOldBackupFiles_(folder, Math.max(5, Math.min(100, keep)));
+
+  Logger.log(
+    'Backup thành công: ' +
+      createdFile.getName() +
+      ' (' +
+      Math.max(1, Math.round(createdFile.getSize() / 1024)) +
+      ' KB) • Đã dọn ' +
+      prunedCount +
+      ' bản cũ.'
+  );
+}`;
+}
+
 export const BackupDataModal: React.FC<BackupDataModalProps> = ({
   isOpen,
   onClose,
@@ -66,20 +271,44 @@ export const BackupDataModal: React.FC<BackupDataModalProps> = ({
     safetyInspections,
     tools,
     toolLogs,
+    dailyAreaChecks,
+    purchaseRequests,
+    morningCheckTemplates,
+    monthlyBoardReports,
     auditLogs,
     tariffConfig,
     emailConfig,
     emailLogs,
     restoreFullBackup,
+    getServerAuthHeaders,
     addAuditLog,
     currentUser,
   } = useCMMS();
 
   const [activeTab, setActiveTab] = useState<'backup' | 'drive' | 'schedule' | 'restore'>('backup');
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedScript, setCopiedScript] = useState(false);
   const [restoreSuccess, setRestoreSuccess] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmAction | null>(null);
+
+  // Automated Google Drive Backup (Server + Google Apps Script) state
+  const [gdriveStatus, setGdriveStatus] = useState<GDriveBackupStatusResponse | null>(null);
+  const [gdriveLoading, setGdriveLoading] = useState(false);
+  const [gdriveTriggering, setGdriveTriggering] = useState(false);
+  const [gdriveSavingConfig, setGdriveSavingConfig] = useState(false);
+  const [gdriveNotice, setGdriveNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [gdriveAutoEnabled, setGdriveAutoEnabled] = useState(true);
+  const [gdriveFrequency, setGdriveFrequency] = useState<'daily' | 'weekly' | 'monthly'>('daily');
+  const [gdriveTime, setGdriveTime] = useState('23:00');
+  const [gdriveRetention, setGdriveRetention] = useState(30);
+  const [folderIdInput, setFolderIdInput] = useState('');
+  const [appUrlInput, setAppUrlInput] = useState(() => {
+    if (typeof window !== 'undefined' && window.location.origin.includes('onrender.com')) {
+      return window.location.origin;
+    }
+    return 'https://khiem-huynh.onrender.com';
+  });
 
   // Schedule config state
   const [scheduleConfig, setScheduleConfig] = useState<BackupScheduleConfig>(() => {
@@ -118,6 +347,36 @@ export const BackupDataModal: React.FC<BackupDataModalProps> = ({
     localStorage.setItem('cmms_backup_snapshots', JSON.stringify(snapshots));
   }, [snapshots]);
 
+  const fetchGDriveStatus = async () => {
+    setGdriveLoading(true);
+    try {
+      const res = await fetch('/api/backup/gdrive/status', {
+        method: 'GET',
+        credentials: 'include',
+        headers: getServerAuthHeaders(false),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as GDriveBackupStatusResponse;
+      if (data.ok && data.state) {
+        setGdriveStatus(data);
+        setGdriveAutoEnabled(data.state.autoEnabled);
+        setGdriveFrequency(data.state.frequency);
+        setGdriveTime(data.state.time);
+        setGdriveRetention(data.state.retentionCount);
+      }
+    } catch {
+      // Non-blocking when offline
+    } finally {
+      setGdriveLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isOpen && canAccessBackup(currentUser) && (activeTab === 'drive' || activeTab === 'schedule')) {
+      void fetchGDriveStatus();
+    }
+  }, [isOpen, activeTab]);
+
   if (!isOpen || !canAccessBackup(currentUser)) return null;
 
   // Generate full backup payload
@@ -154,11 +413,153 @@ export const BackupDataModal: React.FC<BackupDataModalProps> = ({
       safetyInspections,
       tools,
       toolLogs,
+      dailyAreaChecks,
+      purchaseRequests,
+      morningCheckTemplates,
+      monthlyBoardReports,
       auditLogs,
       tariffConfig,
       emailConfig,
       emailLogs,
     };
+  };
+
+  const handleSaveGDriveSchedule = async () => {
+    setGdriveSavingConfig(true);
+    setGdriveNotice(null);
+    try {
+      const res = await fetch('/api/backup/gdrive/config', {
+        method: 'POST',
+        credentials: 'include',
+        headers: getServerAuthHeaders(true),
+        body: JSON.stringify({
+          autoEnabled: gdriveAutoEnabled,
+          frequency: gdriveFrequency,
+          time: gdriveTime,
+          retentionCount: gdriveRetention,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        message?: string;
+        error?: string;
+        env?: GDriveBackupStatusResponse['env'];
+        state?: GDriveBackupStatusResponse['state'];
+      };
+      if (!res.ok || !data.ok) {
+        setGdriveNotice({
+          type: 'error',
+          text: data.error || 'Không thể lưu lịch tự động sao lưu Google Drive.',
+        });
+        return;
+      }
+      if (data.state && data.env) {
+        setGdriveStatus((prev) =>
+          prev
+            ? { ...prev, env: data.env!, state: data.state! }
+            : {
+                ok: true,
+                env: data.env!,
+                hasServerSnapshot: true,
+                workspaceRevision: 0,
+                workspaceUpdatedAt: null,
+                state: data.state!,
+              }
+        );
+      }
+      setGdriveNotice({
+        type: 'success',
+        text: data.message || 'Đã lưu lịch tự động sao lưu Google Drive trên máy chủ.',
+      });
+      addAuditLog(
+        'Cập nhật',
+        'Sao Lưu Google Drive',
+        'Lịch tự động',
+        `${gdriveAutoEnabled ? 'BẬT' : 'TẮT'} sao lưu tự động (${gdriveFrequency} lúc ${gdriveTime}, giữ ${gdriveRetention} bản)`
+      );
+    } catch (err) {
+      setGdriveNotice({
+        type: 'error',
+        text: `Lỗi kết nối máy chủ: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setGdriveSavingConfig(false);
+    }
+  };
+
+  const handleTriggerGDriveBackupNow = async () => {
+    setGdriveTriggering(true);
+    setGdriveNotice(null);
+    try {
+      const res = await fetch('/api/backup/gdrive/trigger', {
+        method: 'POST',
+        credentials: 'include',
+        headers: getServerAuthHeaders(true),
+        body: JSON.stringify({
+          backupSnapshot: createBackupData(),
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        message?: string;
+        error?: string;
+        fileName?: string;
+        sizeKb?: number;
+        env?: GDriveBackupStatusResponse['env'];
+        state?: GDriveBackupStatusResponse['state'];
+      };
+      if (data.state && data.env) {
+        setGdriveStatus((prev) =>
+          prev
+            ? { ...prev, env: data.env!, state: data.state! }
+            : {
+                ok: true,
+                env: data.env!,
+                hasServerSnapshot: true,
+                workspaceRevision: 0,
+                workspaceUpdatedAt: null,
+                state: data.state!,
+              }
+        );
+      }
+      if (!res.ok || !data.ok) {
+        setGdriveNotice({
+          type: 'error',
+          text: data.error || 'Không thể đẩy bản sao lưu lên Google Drive.',
+        });
+        return;
+      }
+      setGdriveNotice({
+        type: 'success',
+        text: data.message || 'Đã sao lưu toàn bộ dữ liệu lên Google Drive thành công!',
+      });
+      addAuditLog(
+        'Cập nhật',
+        'Sao Lưu Google Drive',
+        data.fileName || 'Google Drive',
+        data.message || 'Đẩy bản sao lưu JSON lên Google Drive thành công'
+      );
+    } catch (err) {
+      setGdriveNotice({
+        type: 'error',
+        text: `Lỗi kết nối máy chủ: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setGdriveTriggering(false);
+    }
+  };
+
+  const resolvedFolderId = extractDriveFolderId(folderIdInput);
+  const generatedAppsScript = buildGoogleAppsScriptSource({
+    folderId: resolvedFolderId,
+    appUrl: appUrlInput || 'https://khiem-huynh.onrender.com',
+    retentionCount: gdriveRetention,
+  });
+
+  const handleCopyAppsScript = () => {
+    navigator.clipboard.writeText(generatedAppsScript);
+    setCopiedScript(true);
+    setTimeout(() => setCopiedScript(false), 2500);
   };
 
   // Execute confirmed snapshot restore action
@@ -369,7 +770,7 @@ export const BackupDataModal: React.FC<BackupDataModalProps> = ({
             }`}
           >
             <Cloud className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-300" />
-            Lưu Lên Drive (Thủ Công)
+            Google Drive Tự Động 24/7
           </button>
           <button
             type="button"
@@ -595,85 +996,417 @@ export const BackupDataModal: React.FC<BackupDataModalProps> = ({
             </div>
           )}
 
-          {/* TAB 2: SAO LƯU THỦ CÔNG LÊN GOOGLE DRIVE */}
+          {/* TAB 2: TỰ ĐỘNG SAO LƯU 24/7 LÊN GOOGLE DRIVE */}
           {activeTab === 'drive' && (
             <div className="space-y-5">
-              <div className="p-6 rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-cyan-500/40 space-y-4">
-                <div className="flex items-start gap-3">
-                  <div className="w-12 h-12 rounded-2xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-600 dark:text-cyan-400 shrink-0">
-                    <Cloud className="w-6 h-6" />
+              {/* Live Server Status & 1-Click Backup Card */}
+              <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-cyan-500/40 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="w-11 h-11 rounded-2xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-600 dark:text-cyan-400 shrink-0">
+                      <Cloud className="w-5 h-5" />
+                    </div>
+                    <div className="space-y-1">
+                      <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        Tự Động Sao Lưu 24/7 Vào Thư Mục Google Drive Đặt Trước
+                      </h4>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                        Kết nối qua Google Apps Script &amp; biến môi trường bảo mật trên Render. Tự động sao lưu theo lịch ngay cả khi đóng trình duyệt và tự xóa bản cũ vượt quá giới hạn.
+                      </p>
+                    </div>
                   </div>
-                  <div className="space-y-1">
-                    <h4 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                      Hướng Dẫn Lưu Trữ File Sao Lưu Lên Google Drive Cá Nhân
-                    </h4>
-                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                      Dữ liệu hiện được lưu trực tiếp trên trình duyệt (LocalStorage). Để lưu trữ an toàn sang Google Drive cá nhân hoặc nội bộ công ty, bạn chỉ cần tải file JSON về máy và kéo thả vào thư mục Drive của mình.
-                    </p>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void fetchGDriveStatus()}
+                      disabled={gdriveLoading}
+                      title="Làm mới trạng thái"
+                      className="p-2.5 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${gdriveLoading ? 'animate-spin' : ''}`} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleTriggerGDriveBackupNow()}
+                      disabled={gdriveTriggering || !gdriveStatus?.env.readyForPush}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs shadow-md transition"
+                    >
+                      {gdriveTriggering ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Send className="w-4 h-4" />
+                      )}
+                      {gdriveTriggering ? 'Đang gửi lên Drive...' : 'Sao Lưu Lên Drive Ngay'}
+                    </button>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                  <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
-                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-white text-xs font-bold">
-                      1
-                    </span>
-                    <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                      Tải File Backup (.JSON)
+                {/* Environment Readiness Badges */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                  <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-mono text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                        GDRIVE_BACKUP_WEBHOOK_URL
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {gdriveStatus?.env.webhookValid
+                          ? 'Đã kết nối link Web App (/exec)'
+                          : gdriveStatus?.env.webhookError || 'Chưa cấu hình trên Render Environment'}
+                      </div>
                     </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                      Xuất toàn bộ 15 phân hệ CMMS thành 1 file JSON gọn nhẹ về máy tính.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={handleDownloadFullBackup}
-                      className="w-full py-2 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 transition"
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                        gdriveStatus?.env.webhookValid
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30'
+                          : 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30'
+                      }`}
                     >
-                      <Download className="w-3.5 h-3.5" />
-                      Tải File Backup (.JSON)
-                    </button>
+                      {gdriveStatus?.env.webhookValid ? 'Sẵn sàng' : 'Chưa cài'}
+                    </span>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
-                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-cyan-600 text-white text-xs font-bold">
-                      2
-                    </span>
-                    <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                      Mở Google Drive
+                  <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-mono text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                        GDRIVE_BACKUP_SECRET
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {gdriveStatus?.env.secretLengthOk
+                          ? 'Đã bảo vệ bằng mã bí mật trên máy chủ'
+                          : 'Cần đặt mã bí mật (>= 16 ký tự) trên Render'}
+                      </div>
                     </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                      Mở Drive của bạn và kéo thả file vừa tải vào thư mục lưu trữ dự phòng.
-                    </p>
-                    <a
-                      href="https://drive.google.com"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="w-full py-2 px-3 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 transition"
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                        gdriveStatus?.env.secretLengthOk
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30'
+                          : 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30'
+                      }`}
                     >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      Mở Google Drive
-                    </a>
+                      {gdriveStatus?.env.secretLengthOk ? 'Bảo mật OK' : 'Chưa cài'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Trigger / Config Notice */}
+                {gdriveNotice && (
+                  <div
+                    className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+                      gdriveNotice.type === 'success'
+                        ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-300'
+                        : 'bg-rose-50 dark:bg-rose-500/15 border-rose-300 dark:border-rose-500/30 text-rose-800 dark:text-rose-300'
+                    }`}
+                  >
+                    {gdriveNotice.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span className="break-words">{gdriveNotice.text}</span>
+                  </div>
+                )}
+
+                {/* Last Backup Summary */}
+                {gdriveStatus?.state.lastBackupAt && (
+                  <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-slate-800 dark:text-slate-200">
+                          Lần sao lưu Drive gần nhất:
+                        </span>
+                        <span className="font-mono text-slate-600 dark:text-slate-400">
+                          {new Date(gdriveStatus.state.lastBackupAt).toLocaleString('vi-VN')}
+                        </span>
+                        {gdriveStatus.state.lastBackupSizeKb ? (
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-700 dark:text-cyan-300">
+                            {gdriveStatus.state.lastBackupSizeKb} KB
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                        {gdriveStatus.state.lastBackupMessage}
+                      </div>
+                    </div>
+                    {isSafeDriveUrl(gdriveStatus.state.lastBackupFileUrl) && (
+                      <a
+                        href={gdriveStatus.state.lastBackupFileUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-[11px] shrink-0 transition"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Mở file trên Drive
+                      </a>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Server Schedule Config */}
+              <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                      <Clock className="w-4 h-4 text-amber-500" />
+                      Lịch Tự Động Đẩy Backup Lên Google Drive (Giờ Việt Nam)
+                    </h4>
+                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                      Máy chủ tự động gửi bản sao lưu vào thư mục Drive đúng giờ hẹn và tự dọn bản cũ
+                    </p>
+                  </div>
+                  <label className="relative inline-flex items-center cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={gdriveAutoEnabled}
+                      onChange={(e) => setGdriveAutoEnabled(e.target.checked)}
+                      className="sr-only peer"
+                    />
+                    <div className="w-11 h-6 bg-slate-300 dark:bg-slate-700 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-cyan-600"></div>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div className="space-y-1">
+                    <label className="font-semibold text-slate-700 dark:text-slate-300 block">Tần Suất</label>
+                    <select
+                      value={gdriveFrequency}
+                      disabled={!gdriveAutoEnabled}
+                      onChange={(e) => setGdriveFrequency(e.target.value as 'daily' | 'weekly' | 'monthly')}
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-semibold disabled:opacity-50"
+                    >
+                      <option value="daily">Hàng Ngày</option>
+                      <option value="weekly">Hàng Tuần (Thứ Sáu)</option>
+                      <option value="monthly">Hàng Tháng (Ngày 28)</option>
+                    </select>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
-                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-600 text-white text-xs font-bold">
-                      3
+                  <div className="space-y-1">
+                    <label className="font-semibold text-slate-700 dark:text-slate-300 block">Giờ Chạy (GMT+7)</label>
+                    <input
+                      type="time"
+                      value={gdriveTime}
+                      disabled={!gdriveAutoEnabled}
+                      onChange={(e) => setGdriveTime(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono font-semibold disabled:opacity-50"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="font-semibold text-slate-700 dark:text-slate-300 block">
+                      Số Bản Giữ Lại Trên Drive
+                    </label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={100}
+                      value={gdriveRetention}
+                      onChange={(e) =>
+                        setGdriveRetention(Math.min(100, Math.max(5, Number(e.target.value) || 30)))
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono font-semibold"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Mẹo cho <strong>Render gói Free</strong>: Gắn thêm Trigger hẹn giờ ngay trong Google Apps Script (hàm <code className="font-mono text-cyan-700 dark:text-cyan-300">scheduledPullBackup</code>) để Google tự đánh thức server và kéo backup đúng giờ mỗi ngày.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveGDriveSchedule()}
+                    disabled={gdriveSavingConfig}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 dark:bg-cyan-600 hover:bg-slate-800 dark:hover:bg-cyan-500 text-white font-bold text-xs shrink-0 transition disabled:opacity-50"
+                  >
+                    {gdriveSavingConfig ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                    Lưu Lịch Máy Chủ
+                  </button>
+                </div>
+              </div>
+
+              {/* 3-Step Setup + Ready-to-Copy Google Apps Script */}
+              <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    Cài Đặt 1 Lần: Mã Google Apps Script Tự Động Backup
+                  </h4>
+                  <a
+                    href="https://script.google.com/home/start"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-xs font-bold text-cyan-700 dark:text-cyan-400 hover:underline inline-flex items-center gap-1"
+                  >
+                    Mở Apps Script
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+
+                {/* Helper inputs to auto-fill generated script */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="space-y-1">
+                    <label className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <FolderOpen className="w-3.5 h-3.5 text-amber-500" />
+                      Link hoặc ID Thư Mục Google Drive Đích
+                    </label>
+                    <input
+                      type="text"
+                      value={folderIdInput}
+                      onChange={(e) => setFolderIdInput(e.target.value)}
+                      placeholder="Dán link https://drive.google.com/drive/folders/..."
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono text-[11px]"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="font-semibold text-slate-700 dark:text-slate-300 block">
+                      URL Ứng Dụng Trên Render
+                    </label>
+                    <input
+                      type="text"
+                      value={appUrlInput}
+                      onChange={(e) => setAppUrlInput(e.target.value)}
+                      placeholder="https://khiem-huynh.onrender.com"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono text-[11px]"
+                    />
+                  </div>
+                </div>
+
+                {/* Steps summary */}
+                <ol className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1.5 list-decimal list-inside bg-slate-50 dark:bg-slate-950/60 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+                  <li>
+                    Tạo 1 thư mục trên Google Drive, copy link thư mục dán vào ô trên để tự lấy <code className="font-mono text-cyan-700 dark:text-cyan-300">FOLDER_ID</code>.
+                  </li>
+                  <li>
+                    Mở <strong>script.google.com → New Project</strong>, dán đoạn mã dưới đây và sửa dòng <code className="font-mono text-amber-700 dark:text-amber-300">BACKUP_SECRET</code> thành chuỗi bí mật của bạn (tối thiểu 16 ký tự).
+                  </li>
+                  <li>
+                    Bấm <strong>Deploy → New deployment → Web app</strong> (Execute as: <em>Me</em>, Who has access: <em>Anyone</em>) để lấy link <code className="font-mono">/exec</code>. Muốn chạy 24/7 trên Render Free, vào <strong>Triggers (biểu tượng đồng hồ) → Add Trigger</strong> chọn hàm <code className="font-mono">scheduledPullBackup</code> (Time-driven → Day timer → 23:00–00:00).
+                  </li>
+                  <li>
+                    Vào <strong>Render Dashboard → Environment</strong> thêm 2 biến: <code className="font-mono text-emerald-700 dark:text-emerald-400">GDRIVE_BACKUP_WEBHOOK_URL</code> (link <code className="font-mono">/exec</code>) và <code className="font-mono text-emerald-700 dark:text-emerald-400">GDRIVE_BACKUP_SECRET</code> (trùng khớp với script) → Save Changes.
+                  </li>
+                </ol>
+
+                {/* Copyable Google Apps Script Code */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      Mã Google Apps Script (Code.gs)
                     </span>
-                    <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                      Sao Chép Đường Dẫn
-                    </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                      Chép nhanh URL Google Drive để mở trên máy tính khác khi cần khôi phục.
-                    </p>
                     <button
                       type="button"
-                      onClick={handleCopyDriveLink}
-                      className="w-full py-2 px-3 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 font-bold text-xs inline-flex items-center justify-center gap-1.5 transition"
+                      onClick={handleCopyAppsScript}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-[11px] transition"
                     >
-                      {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                      {copiedLink ? 'Đã sao chép!' : 'Sao chép đường dẫn Drive'}
+                      {copiedScript ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedScript ? 'Đã sao chép mã Script!' : 'Sao Chép Toàn Bộ Mã'}
                     </button>
                   </div>
+                  <pre className="p-3.5 rounded-xl bg-slate-950 text-cyan-100 text-[11px] font-mono overflow-x-auto max-h-52 border border-slate-800 leading-relaxed">
+                    {generatedAppsScript}
+                  </pre>
+                </div>
+              </div>
+
+              {/* Recent Google Drive Backup History */}
+              <div className="space-y-2.5">
+                <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wide flex items-center gap-1.5">
+                  <History className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
+                  Lịch Sử Sao Lưu Google Drive ({gdriveStatus?.state.history.length || 0} bản gần nhất)
+                </h4>
+
+                {gdriveStatus && gdriveStatus.state.history.length > 0 ? (
+                  <div className="space-y-2">
+                    {gdriveStatus.state.history.slice(0, 8).map((item) => (
+                      <div
+                        key={item.id}
+                        className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                item.status === 'success'
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                  : 'bg-rose-500/15 text-rose-700 dark:text-rose-400'
+                              }`}
+                            >
+                              {item.status === 'success' ? 'Thành công' : 'Lỗi'}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
+                              {item.mode === 'manual_push'
+                                ? 'Đẩy thủ công'
+                                : item.mode === 'scheduled_push'
+                                  ? 'Lịch máy chủ'
+                                  : 'Apps Script tự kéo'}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                              {new Date(item.timestamp).toLocaleString('vi-VN')}
+                            </span>
+                            {item.sizeKb ? (
+                              <span className="font-mono text-[10px] text-cyan-700 dark:text-cyan-400">
+                                {item.sizeKb} KB
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-400 break-words">
+                            {item.message}
+                          </p>
+                        </div>
+
+                        {isSafeDriveUrl(item.fileUrl) && (
+                          <a
+                            href={item.fileUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="px-2.5 py-1.5 rounded-lg bg-cyan-600/15 hover:bg-cyan-600/25 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 font-semibold text-[11px] inline-flex items-center gap-1 shrink-0"
+                          >
+                            <ExternalLink className="w-3 h-3" /> Xem file
+                          </a>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-slate-500 text-xs">
+                    Chưa có lượt sao lưu tự động lên Google Drive nào. Sau khi cấu hình 2 biến trên Render, bấm &quot;Sao Lưu Lên Drive Ngay&quot; để kiểm tra.
+                  </div>
+                )}
+              </div>
+
+              {/* Compact Manual Fallback Row */}
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-slate-600 dark:text-slate-400">
+                  Cần sao lưu thủ công nhanh về máy hoặc mở thư mục Google Drive?
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDownloadFullBackup}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-[11px] inline-flex items-center gap-1.5 transition"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Tải JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyDriveLink}
+                    className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-[11px] inline-flex items-center gap-1.5 transition"
+                  >
+                    {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedLink ? 'Đã copy' : 'Copy link Drive'}
+                  </button>
+                  <a
+                    href="https://drive.google.com"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-[11px] inline-flex items-center gap-1.5 transition"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Mở Drive
+                  </a>
                 </div>
               </div>
             </div>

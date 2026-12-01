@@ -524,6 +524,7 @@ interface CMMSContextType {
   resetToDefaultData: () => void;
   exportDatabaseJSON: () => void;
   restoreFullBackup: (data: any) => boolean;
+  getServerAuthHeaders: (includeJson?: boolean) => Record<string, string>;
 }
 
 const CMMSContext = createContext<CMMSContextType | undefined>(undefined);
@@ -8027,6 +8028,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         resetToDefaultData,
         exportDatabaseJSON,
         restoreFullBackup,
+        getServerAuthHeaders: buildSyncFetchHeaders,
         cloudSyncStatus,
         cloudUser,
         cloudSyncError,
