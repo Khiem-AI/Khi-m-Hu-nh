@@ -116,7 +116,11 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
   const urgentPlans = useMemo(
     () =>
       myPlans.filter(
-        (p) => p.trangThai === 'Quá hạn' || p.trangThai === 'Tới hạn' || p.trangThai === 'Sắp tới'
+        (p) =>
+          p.trangThai === 'Quá hạn' ||
+          p.trangThai === 'Tới hạn' ||
+          p.trangThai === 'Sắp tới' ||
+          Boolean(p.nguoiGiaoViec?.trim())
       ),
     [myPlans]
   );
@@ -138,9 +142,12 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
     if (!q) return base;
     return base.filter(
       (p) =>
+        p.id.toLowerCase().includes(q) ||
         p.maThietBi.toLowerCase().includes(q) ||
         p.tenThietBi.toLowerCase().includes(q) ||
-        (p.nguoiGiaoViec || '').toLowerCase().includes(q)
+        (p.nguoiPhuTrach || '').toLowerCase().includes(q) ||
+        (p.nguoiGiaoViec || '').toLowerCase().includes(q) ||
+        (p.ghiChu || '').toLowerCase().includes(q)
     );
   }, [activeFilter, urgentPlans, myPlans, q]);
 
@@ -632,10 +639,21 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
                             <strong className="text-slate-300 truncate">{eq.viTri}</strong>
                           </div>
                         )}
+                        {plan.nguoiPhuTrach && (
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="shrink-0">Thực hiện:</span>
+                            <strong className="text-cyan-300 text-right">{plan.nguoiPhuTrach}</strong>
+                          </div>
+                        )}
                         {plan.nguoiGiaoViec && (
                           <div className="flex items-center justify-between gap-2">
                             <span>Người giao:</span>
                             <strong className="text-indigo-300">{plan.nguoiGiaoViec}</strong>
+                          </div>
+                        )}
+                        {plan.ghiChu && (
+                          <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-slate-950/75 border border-slate-800 text-[11px] text-slate-300 leading-relaxed whitespace-pre-line">
+                            {plan.ghiChu}
                           </div>
                         )}
                       </div>

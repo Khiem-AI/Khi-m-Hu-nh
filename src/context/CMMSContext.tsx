@@ -1045,6 +1045,177 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return headers;
   };
 
+  const LOCAL_RETRY_OPS_KEY = 'cmms_local_pending_ops_v1';
+  const flushingLocalRetryOpsRef = useRef(false);
+
+  const saveLocalRetryOp = (entry: {
+    colName: string;
+    docId: string;
+    action: 'upsert' | 'delete';
+    sanitizedData?: Record<string, unknown>;
+    alreadySyncedToCloud?: boolean;
+  }) => {
+    try {
+      const raw = localStorage.getItem(LOCAL_RETRY_OPS_KEY);
+      const parsed: Record<
+        string,
+        {
+          colName: string;
+          docId: string;
+          action: 'upsert' | 'delete';
+          sanitizedData?: Record<string, unknown>;
+          alreadySyncedToCloud?: boolean;
+          queuedAt: number;
+        }
+      > = raw ? JSON.parse(raw) : {};
+      const key = `${entry.colName}/${entry.docId}`;
+      parsed[key] = { ...entry, queuedAt: Date.now() };
+      const keys = Object.keys(parsed);
+      if (keys.length > 120) {
+        keys
+          .sort((a, b) => (parsed[a]?.queuedAt || 0) - (parsed[b]?.queuedAt || 0))
+          .slice(0, keys.length - 120)
+          .forEach((k) => {
+            delete parsed[k];
+          });
+      }
+      localStorage.setItem(LOCAL_RETRY_OPS_KEY, JSON.stringify(parsed));
+    } catch {
+      // ignore localStorage quota errors
+    }
+  };
+
+  const removeLocalRetryOp = (colName: string, docId: string) => {
+    try {
+      const raw = localStorage.getItem(LOCAL_RETRY_OPS_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const key = `${colName}/${docId}`;
+      if (key in parsed) {
+        delete parsed[key];
+        if (Object.keys(parsed).length === 0) {
+          localStorage.removeItem(LOCAL_RETRY_OPS_KEY);
+        } else {
+          localStorage.setItem(LOCAL_RETRY_OPS_KEY, JSON.stringify(parsed));
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const sendPendingCloudOpRequest = async (
+    colName: string,
+    docId: string,
+    action: 'upsert' | 'delete',
+    sanitizedData?: Record<string, unknown>,
+    alreadySyncedToCloud = false,
+    allowSessionRetry = true
+  ): Promise<boolean> => {
+    try {
+      const resp = await fetch('/api/workspace/pending-cloud-op', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildSyncFetchHeaders(true),
+        body: JSON.stringify({
+          colName,
+          docId,
+          action,
+          sanitizedData,
+          alreadySyncedToCloud,
+        }),
+      });
+      if (resp.status === 401 && allowSessionRetry) {
+        serverSessionTokenRef.current = null;
+        const restored = await restoreServerSessionFromCookie();
+        const matchingFb = getMatchingFirebaseUser();
+        const reAuthed = restored || (matchingFb ? await establishCloudServerSession(matchingFb, true) : false);
+        if (reAuthed) {
+          return sendPendingCloudOpRequest(
+            colName,
+            docId,
+            action,
+            sanitizedData,
+            alreadySyncedToCloud,
+            false
+          );
+        }
+        return false;
+      }
+      if (!resp.ok) return false;
+      const data = (await resp.json()) as {
+        revision?: number;
+        snapshotUpdated?: boolean;
+        cloudHydrated?: boolean;
+        pendingCloudCount?: number;
+      };
+      removeLocalRetryOp(colName, docId);
+      if (typeof data.pendingCloudCount === 'number') {
+        setPendingCloudOpsCount(data.pendingCloudCount);
+      }
+      if (typeof data.cloudHydrated === 'boolean') {
+        setServerCloudHydrated(data.cloudHydrated);
+      }
+      if (typeof data.revision === 'number' && data.revision > serverRevisionRef.current) {
+        serverRevisionRef.current = data.revision;
+      }
+      if (data.snapshotUpdated) {
+        setServerSyncStatus('synced');
+        setLastServerSyncedAt(new Date().toLocaleTimeString('vi-VN'));
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const flushLocalRetryOpsToServer = async (): Promise<void> => {
+    if (flushingLocalRetryOpsRef.current || !serverSessionTokenRef.current) return;
+    let ops: Array<{
+      colName: string;
+      docId: string;
+      action: 'upsert' | 'delete';
+      sanitizedData?: Record<string, unknown>;
+      alreadySyncedToCloud?: boolean;
+    }> = [];
+    try {
+      const raw = localStorage.getItem(LOCAL_RETRY_OPS_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Record<
+        string,
+        {
+          colName: string;
+          docId: string;
+          action: 'upsert' | 'delete';
+          sanitizedData?: Record<string, unknown>;
+          alreadySyncedToCloud?: boolean;
+          queuedAt?: number;
+        }
+      >;
+      ops = Object.values(parsed).sort((a, b) => (a.queuedAt || 0) - (b.queuedAt || 0));
+    } catch {
+      return;
+    }
+    if (ops.length === 0) return;
+
+    flushingLocalRetryOpsRef.current = true;
+    try {
+      for (const op of ops) {
+        const ok = await sendPendingCloudOpRequest(
+          op.colName,
+          op.docId,
+          op.action,
+          op.sanitizedData,
+          Boolean(op.alreadySyncedToCloud),
+          false
+        );
+        if (!ok) break;
+      }
+    } finally {
+      flushingLocalRetryOpsRef.current = false;
+    }
+  };
+
   const queuePendingCloudOp = (
     colName: string,
     docId: string,
@@ -1053,47 +1224,14 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     alreadySyncedToCloud = false
   ) => {
     if (!isAuthenticatedRef.current && !serverSessionTokenRef.current && !hasServerSyncSession) return;
+    // Always stage locally first so a Render restart / transient 401 never drops an assignment or email log
+    saveLocalRetryOp({ colName, docId, action, sanitizedData, alreadySyncedToCloud });
     inFlightPendingOpsCountRef.current += 1;
-    void fetch('/api/workspace/pending-cloud-op', {
-      method: 'POST',
-      credentials: 'include',
-      headers: buildSyncFetchHeaders(true),
-      body: JSON.stringify({
-        colName,
-        docId,
-        action,
-        sanitizedData,
-        alreadySyncedToCloud,
-      }),
-    })
-      .then(async (resp) => {
-        if (!resp.ok) return;
-        const data = (await resp.json()) as {
-          revision?: number;
-          snapshotUpdated?: boolean;
-          cloudHydrated?: boolean;
-          pendingCloudCount?: number;
-        };
-        if (typeof data.pendingCloudCount === 'number') {
-          setPendingCloudOpsCount(data.pendingCloudCount);
-        }
-        if (typeof data.cloudHydrated === 'boolean') {
-          setServerCloudHydrated(data.cloudHydrated);
-        }
-        if (typeof data.revision === 'number' && data.revision > serverRevisionRef.current) {
-          serverRevisionRef.current = data.revision;
-        }
-        if (data.snapshotUpdated) {
-          setServerSyncStatus('synced');
-          setLastServerSyncedAt(new Date().toLocaleTimeString('vi-VN'));
-        }
-      })
-      .catch(() => {
-        // Non-fatal; full snapshot sync still runs automatically
-      })
-      .finally(() => {
+    void sendPendingCloudOpRequest(colName, docId, action, sanitizedData, alreadySyncedToCloud, true).finally(
+      () => {
         inFlightPendingOpsCountRef.current = Math.max(0, inFlightPendingOpsCountRef.current - 1);
-      });
+      }
+    );
   };
 
   const applyCurrentUser = (nextUser: Employee, persistSession = false) => {
@@ -2711,6 +2849,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       initialServerSyncDoneRef.current = true;
       setServerSyncStatus('synced');
       setLastServerSyncedAt(new Date().toLocaleTimeString('vi-VN'));
+      void flushLocalRetryOpsToServer();
 
       if (typeof data.pendingCloudCount === 'number' && data.pendingCloudCount > 0 && cloudUserRef.current) {
         void flushPendingCloudOpsToFirestore();
@@ -4471,23 +4610,38 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updateEquipment = (item: Equipment) => {
-    setEquipment((prev) => prev.map((e) => (e.maThietBi === item.maThietBi ? item : e)));
-    syncDoc('equipment', item.maThietBi, sanitizeEquipment(item));
-    // Also sync plan if equipment name / freq / handler changed
-    setMaintenancePlans((prev) =>
-      prev.map((p) => {
-        if (p.maThietBi !== item.maThietBi) return p;
-        const updatedPlan: MaintenancePlan = {
-          ...p,
-          tenThietBi: item.tenThietBi,
-          tanSuat: item.tanSuat,
-          nguoiPhuTrach: item.nguoiPhuTrach,
-          trangThai: getMaintenanceStatus(p.ngayBaoTriTiepTheo),
-        };
-        syncDoc('maintenance_plans', updatedPlan.id, sanitizeMaintenancePlan(updatedPlan));
-        return updatedPlan;
-      })
+    const prevEq = latestSnapshotRef.current.equipment.find((e) => e.maThietBi === item.maThietBi);
+    const assigneeChangedOnEq =
+      Boolean(prevEq) &&
+      (prevEq?.nguoiPhuTrach || '').trim() !== (item.nguoiPhuTrach || '').trim();
+    const nextEquipment = latestSnapshotRef.current.equipment.map((e) =>
+      e.maThietBi === item.maThietBi ? item : e
     );
+    latestSnapshotRef.current = { ...latestSnapshotRef.current, equipment: nextEquipment };
+    setEquipment(nextEquipment);
+    syncDoc('equipment', item.maThietBi, sanitizeEquipment(item));
+
+    // Also sync linked plan metadata without clobbering specific maintenance plan assignments
+    const plansToSync: MaintenancePlan[] = [];
+    const nextPlans = latestSnapshotRef.current.maintenancePlans.map((p) => {
+      if (p.maThietBi !== item.maThietBi) return p;
+      const updatedPlan: MaintenancePlan = {
+        ...p,
+        tenThietBi: item.tenThietBi,
+        tanSuat: item.tanSuat,
+        nguoiPhuTrach: assigneeChangedOnEq ? item.nguoiPhuTrach : p.nguoiPhuTrach || item.nguoiPhuTrach,
+        trangThai: getMaintenanceStatus(p.ngayBaoTriTiepTheo),
+      };
+      plansToSync.push(updatedPlan);
+      return updatedPlan;
+    });
+    if (plansToSync.length > 0) {
+      latestSnapshotRef.current = { ...latestSnapshotRef.current, maintenancePlans: nextPlans };
+      setMaintenancePlans(nextPlans);
+      plansToSync.forEach((plan) => {
+        syncDoc('maintenance_plans', plan.id, sanitizeMaintenancePlan(plan));
+      });
+    }
     addAuditLog('Sửa', 'Danh sách thiết bị', item.maThietBi, `Cập nhật thông tin thiết bị: ${item.tenThietBi}`);
   };
 
@@ -7535,58 +7689,106 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
 
+    const trimmedNote = (params.note || '').trim();
+    const [yr, mo, dy] = getTodayISODate().split('-');
+    const todayVN = `${dy}/${mo}/${yr}`;
+    const formattedDirective = trimmedNote
+      ? `[Giao việc ${todayVN} · ${params.assignerName}]: ${trimmedNote}`
+      : '';
+
     if (params.module === 'THIET_BI') {
-      setEquipment((prev) =>
-        prev.map((eq) => {
-          if (eq.maThietBi !== params.targetId) return eq;
-          const nextEq: Equipment = {
-            ...eq,
-            nguoiPhuTrach: formattedAssignee,
-            nguoiGiaoViec: params.assignerName,
-            email: targetEmail || eq.email,
-          };
+      const updatedEquipments: Equipment[] = [];
+      const nextEqList = latestSnapshotRef.current.equipment.map((eq) => {
+        if (eq.maThietBi !== params.targetId) return eq;
+        const nextEq: Equipment = {
+          ...eq,
+          nguoiPhuTrach: formattedAssignee,
+          nguoiGiaoViec: params.assignerName,
+          email: targetEmail || eq.email,
+        };
+        updatedEquipments.push(nextEq);
+        return nextEq;
+      });
+      if (updatedEquipments.length > 0) {
+        latestSnapshotRef.current = { ...latestSnapshotRef.current, equipment: nextEqList };
+        setEquipment(nextEqList);
+        updatedEquipments.forEach((nextEq) => {
           syncDoc('equipment', nextEq.maThietBi, sanitizeEquipment(nextEq), updatedEmployeesList);
-          return nextEq;
-        })
-      );
-      setMaintenancePlans((prev) =>
-        prev.map((p) => {
-          if (p.maThietBi !== params.targetId) return p;
-          const nextPlan: MaintenancePlan = {
-            ...p,
-            nguoiPhuTrach: formattedAssignee,
-            nguoiGiaoViec: params.assignerName,
-          };
+        });
+      }
+
+      const updatedPlans: MaintenancePlan[] = [];
+      const nextPlanList = latestSnapshotRef.current.maintenancePlans.map((p) => {
+        if (p.maThietBi !== params.targetId) return p;
+        const nextPlan: MaintenancePlan = {
+          ...p,
+          nguoiPhuTrach: formattedAssignee,
+          nguoiGiaoViec: params.assignerName,
+          ghiChu: formattedDirective || p.ghiChu,
+        };
+        updatedPlans.push(nextPlan);
+        return nextPlan;
+      });
+      if (updatedPlans.length > 0) {
+        latestSnapshotRef.current = { ...latestSnapshotRef.current, maintenancePlans: nextPlanList };
+        setMaintenancePlans(nextPlanList);
+        updatedPlans.forEach((nextPlan) => {
           syncDoc('maintenance_plans', nextPlan.id, sanitizeMaintenancePlan(nextPlan), updatedEmployeesList);
-          return nextPlan;
-        })
-      );
+        });
+      }
     } else if (params.module === 'KE_HOACH_BAO_TRI') {
-      setMaintenancePlans((prev) =>
-        prev.map((p) => {
-          if (p.id !== params.targetId && p.maThietBi !== params.targetId) return p;
-          const nextPlan: MaintenancePlan = {
-            ...p,
-            nguoiPhuTrach: formattedAssignee,
-            nguoiGiaoViec: params.assignerName,
-          };
+      const strippedEqCode = params.targetId.startsWith('PLAN-')
+        ? params.targetId.slice(5)
+        : params.targetId;
+      const updatedPlans: MaintenancePlan[] = [];
+      const nextPlanList = latestSnapshotRef.current.maintenancePlans.map((p) => {
+        if (
+          p.id !== params.targetId &&
+          p.maThietBi !== params.targetId &&
+          p.maThietBi !== strippedEqCode
+        ) {
+          return p;
+        }
+        const nextPlan: MaintenancePlan = {
+          ...p,
+          nguoiPhuTrach: formattedAssignee,
+          nguoiGiaoViec: params.assignerName,
+          ghiChu: formattedDirective || p.ghiChu,
+        };
+        updatedPlans.push(nextPlan);
+        return nextPlan;
+      });
+      if (updatedPlans.length > 0) {
+        latestSnapshotRef.current = { ...latestSnapshotRef.current, maintenancePlans: nextPlanList };
+        setMaintenancePlans(nextPlanList);
+        updatedPlans.forEach((nextPlan) => {
           syncDoc('maintenance_plans', nextPlan.id, sanitizeMaintenancePlan(nextPlan), updatedEmployeesList);
-          return nextPlan;
-        })
-      );
+        });
+      }
     } else if (params.module === 'TICKET') {
-      setTickets((prev) =>
-        prev.map((t) => {
-          if (t.maTicket !== params.targetId) return t;
-          const nextTicket: Ticket = {
-            ...t,
-            nguoiPhuTrach: formattedAssignee,
-            nguoiGiaoViec: params.assignerName,
-          };
+      const updatedTickets: Ticket[] = [];
+      const nextTicketList = latestSnapshotRef.current.tickets.map((t) => {
+        if (t.maTicket !== params.targetId) return t;
+        const nextDesc =
+          formattedDirective && !(t.moTaChiTiet || '').includes(trimmedNote)
+            ? `${(t.moTaChiTiet || '').trim()}\n${formattedDirective}`.trim()
+            : t.moTaChiTiet;
+        const nextTicket: Ticket = {
+          ...t,
+          nguoiPhuTrach: formattedAssignee,
+          nguoiGiaoViec: params.assignerName,
+          moTaChiTiet: nextDesc,
+        };
+        updatedTickets.push(nextTicket);
+        return nextTicket;
+      });
+      if (updatedTickets.length > 0) {
+        latestSnapshotRef.current = { ...latestSnapshotRef.current, tickets: nextTicketList };
+        setTickets(nextTicketList);
+        updatedTickets.forEach((nextTicket) => {
           syncDoc('tickets', nextTicket.maTicket, sanitizeTicket(nextTicket), updatedEmployeesList);
-          return nextTicket;
-        })
-      );
+        });
+      }
     }
 
     const moduleLabel =

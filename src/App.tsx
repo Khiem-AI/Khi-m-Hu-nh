@@ -226,6 +226,7 @@ function CMMSApp() {
     }`}>
       {/* Top Header */}
       <Header
+        activeTab={activeTab}
         onOpenScanner={() => setIsScannerOpen(true)}
         onOpenBackup={() => {
           if (hasBackupAccess) {

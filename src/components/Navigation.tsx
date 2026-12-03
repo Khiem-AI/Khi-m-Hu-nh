@@ -116,15 +116,63 @@ export const Navigation: React.FC<NavigationProps> = ({
   }, [clearHoverTimer]);
 
   React.useEffect(() => {
+    setShowOnlineList(false);
+  }, [activeTab]);
+
+  React.useEffect(() => {
+    if (!showOnlineList) return;
+
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (target instanceof Element && target.closest('[data-online-widget="true"]')) {
+        return;
+      }
+      setShowOnlineList(false);
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowOnlineList(false);
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showOnlineList]);
+
+  React.useEffect(() => {
     if (isDesktopPinned || !isDesktopHoverOpen) return;
+
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (
+        target instanceof Element &&
+        (target.closest('[data-desktop-nav-drawer="true"]') ||
+          target.closest('[data-desktop-nav-trigger="true"]'))
+      ) {
+        return;
+      }
+      clearHoverTimer();
+      onDesktopHoverChange?.(false);
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         clearHoverTimer();
         onDesktopHoverChange?.(false);
       }
     };
+
+    document.addEventListener('pointerdown', handlePointerDown, true);
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [isDesktopPinned, isDesktopHoverOpen, clearHoverTimer, onDesktopHoverChange]);
 
   const overdueCount = maintenancePlans.filter((p) => p.trangThai === 'Quá hạn').length;
@@ -353,6 +401,7 @@ export const Navigation: React.FC<NavigationProps> = ({
   );
 
   const handleItemSelect = (tabId: string) => {
+    setShowOnlineList(false);
     onSelectTab(tabId);
     onCloseMobile();
     if (!isDesktopPinned) {
@@ -453,7 +502,10 @@ export const Navigation: React.FC<NavigationProps> = ({
         </button>
 
         {/* Live Online Users Widget (Bottom of Main Menu) */}
-        <div className="rounded-xl bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200/90 dark:border-emerald-500/30 overflow-hidden">
+        <div
+          data-online-widget="true"
+          className="rounded-xl bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200/90 dark:border-emerald-500/30 overflow-hidden"
+        >
           <div className="flex items-center justify-between gap-1 px-3 py-2.5">
             <button
               type="button"
@@ -672,6 +724,7 @@ export const Navigation: React.FC<NavigationProps> = ({
               />
               <button
                 type="button"
+                data-desktop-nav-trigger="true"
                 onMouseEnter={handleOpenDesktopHover}
                 onClick={handleOpenDesktopHover}
                 aria-label="Hiện thanh menu bên trái"
@@ -685,6 +738,7 @@ export const Navigation: React.FC<NavigationProps> = ({
 
           {/* Desktop Auto-Hide Floating Drawer */}
           <aside
+            data-desktop-nav-drawer="true"
             onMouseEnter={handleOpenDesktopHover}
             onMouseLeave={handleScheduleCloseDesktopHover}
             aria-hidden={!isDesktopHoverOpen}

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useCMMS } from '../context/CMMSContext';
 import { UI_TEXTS } from '../config/uiTexts';
@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 
 interface HeaderProps {
+  activeTab?: string;
   onOpenScanner: () => void;
   onOpenBackup: () => void;
   onToggleMobileNav: () => void;
@@ -48,6 +49,7 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({
+  activeTab,
   onOpenScanner,
   onOpenBackup,
   onToggleMobileNav,
@@ -97,6 +99,52 @@ export const Header: React.FC<HeaderProps> = ({
   const [showUserDropdown, setShowUserDropdown] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [showCloudPopover, setShowCloudPopover] = useState(false);
+  const cloudMenuRef = useRef<HTMLDivElement>(null);
+  const notifMenuRef = useRef<HTMLDivElement>(null);
+  const userMenuRef = useRef<HTMLDivElement>(null);
+
+  const closeAllDropdowns = useCallback(() => {
+    setShowUserDropdown(false);
+    setShowNotifications(false);
+    setShowCloudPopover(false);
+  }, []);
+
+  useEffect(() => {
+    closeAllDropdowns();
+  }, [activeTab, closeAllDropdowns]);
+
+  useEffect(() => {
+    if (!showUserDropdown && !showNotifications && !showCloudPopover) return;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+
+      if (showCloudPopover && !cloudMenuRef.current?.contains(target)) {
+        setShowCloudPopover(false);
+      }
+      if (showNotifications && !notifMenuRef.current?.contains(target)) {
+        setShowNotifications(false);
+      }
+      if (showUserDropdown && !userMenuRef.current?.contains(target)) {
+        setShowUserDropdown(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        closeAllDropdowns();
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showUserDropdown, showNotifications, showCloudPopover, closeAllDropdowns]);
+
   const [isCloudActionLoading, setIsCloudActionLoading] = useState(false);
   const [quickSyncPassword, setQuickSyncPassword] = useState('');
   const [showQuickSyncPass, setShowQuickSyncPass] = useState(false);
@@ -204,7 +252,10 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Left: Mobile hamburger, Desktop sidebar toggle & Brand */}
         <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
           <button
-            onClick={onToggleMobileNav}
+            onClick={() => {
+              closeAllDropdowns();
+              onToggleMobileNav();
+            }}
             aria-label="Mở menu điều hướng"
             className="lg:hidden h-8 w-8 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/80 dark:hover:bg-slate-800 transition shrink-0"
           >
@@ -214,7 +265,10 @@ export const Header: React.FC<HeaderProps> = ({
           {onToggleDesktopSidebarPin && (
             <button
               type="button"
-              onClick={onToggleDesktopSidebarPin}
+              onClick={() => {
+                closeAllDropdowns();
+                onToggleDesktopSidebarPin();
+              }}
               aria-label={
                 isDesktopSidebarPinned
                   ? 'Bật tự động ẩn thanh menu trái'
@@ -240,7 +294,10 @@ export const Header: React.FC<HeaderProps> = ({
           )}
 
           <div
-            onClick={() => onNavigateTab('dashboard')}
+            onClick={() => {
+              closeAllDropdowns();
+              onNavigateTab('dashboard');
+            }}
             className="flex items-center gap-2 sm:gap-3 cursor-pointer group min-w-0"
           >
             <div className="flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-blue-600 text-white shadow-sm shadow-sky-600/25 group-hover:scale-105 transition shrink-0">
@@ -265,7 +322,10 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {/* Theme Toggle Button */}
           <button
-            onClick={toggleTheme}
+            onClick={() => {
+              closeAllDropdowns();
+              toggleTheme();
+            }}
             aria-label={theme === 'dark' ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối'}
             title={theme === 'dark' ? 'Chuyển sang nền Sáng' : 'Chuyển sang nền Tối'}
             className="h-8 w-8 sm:h-9 sm:w-auto flex items-center justify-center sm:gap-1.5 sm:px-3 rounded-xl bg-slate-50 dark:bg-[#1c2739] hover:bg-slate-100 dark:hover:bg-[#243248] text-slate-700 dark:text-slate-200 border border-slate-200/90 dark:border-[#2e3e59] text-xs font-semibold transition whitespace-nowrap shrink-0"
@@ -285,7 +345,10 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Quick QR Scanner Button */}
           <button
-            onClick={onOpenScanner}
+            onClick={() => {
+              closeAllDropdowns();
+              onOpenScanner();
+            }}
             className="h-8 w-8 sm:h-9 sm:w-auto flex items-center justify-center sm:gap-1.5 sm:px-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold shadow-sm transition whitespace-nowrap shrink-0"
             title="Quét mã QR thiết bị hiện trường"
           >
@@ -296,7 +359,10 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Backup / Restore Button - Strictly restricted to ID1460 or Owner */}
           {hasBackupAccess && (
             <button
-              onClick={onOpenBackup}
+              onClick={() => {
+                closeAllDropdowns();
+                onOpenBackup();
+              }}
               className="h-8 w-8 sm:h-9 sm:w-auto flex items-center justify-center sm:gap-1.5 sm:px-3 rounded-xl bg-blue-50 dark:bg-blue-600/20 hover:bg-blue-100 dark:hover:bg-blue-600/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/40 text-xs font-semibold transition whitespace-nowrap shrink-0"
               title="Trung tâm sao lưu dữ liệu (Chỉ ID1460 / Owner)"
             >
@@ -306,7 +372,7 @@ export const Header: React.FC<HeaderProps> = ({
           )}
 
           {/* Cloud & Multi-Device Real-Time Sync Status Button & Popover */}
-          <div className="relative">
+          <div ref={cloudMenuRef} className="relative">
             <button
               type="button"
               onClick={() => {
@@ -703,7 +769,7 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           {/* Notifications Bell */}
-          <div className="relative">
+          <div ref={notifMenuRef} className="relative">
             <button
               onClick={() => {
                 setShowNotifications(!showNotifications);
@@ -933,7 +999,10 @@ export const Header: React.FC<HeaderProps> = ({
           {hasBackupAccess && (
             <>
               <button
-                onClick={exportDatabaseJSON}
+                onClick={() => {
+                  closeAllDropdowns();
+                  exportDatabaseJSON();
+                }}
                 title="Sao lưu toàn bộ dữ liệu (JSON)"
                 className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition hidden md:block"
               >
@@ -941,7 +1010,10 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
 
               <button
-                onClick={() => setShowResetConfirm(true)}
+                onClick={() => {
+                  closeAllDropdowns();
+                  setShowResetConfirm(true);
+                }}
                 title="Khôi phục dữ liệu ban đầu"
                 className="p-2 rounded-xl text-slate-500 hover:text-rose-400 hover:bg-slate-800 transition hidden md:block"
               >
@@ -951,7 +1023,7 @@ export const Header: React.FC<HeaderProps> = ({
           )}
 
           {/* Active User Button */}
-          <div className="relative">
+          <div ref={userMenuRef} className="relative">
             <button
               onClick={() => {
                 setShowUserDropdown(!showUserDropdown);

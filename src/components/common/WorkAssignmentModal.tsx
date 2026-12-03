@@ -34,6 +34,7 @@ interface WorkAssignmentModalProps {
   targetName: string;
   currentAssignee?: string;
   currentAssigner?: string;
+  currentNote?: string;
   onAssigned?: (message: string) => void;
 }
 
@@ -45,6 +46,7 @@ export const WorkAssignmentModal: React.FC<WorkAssignmentModalProps> = ({
   targetName,
   currentAssignee,
   currentAssigner,
+  currentNote,
   onAssigned,
 }) => {
   const {
@@ -460,10 +462,17 @@ export const WorkAssignmentModal: React.FC<WorkAssignmentModalProps> = ({
             <label className="text-xs font-semibold text-slate-300 block">
               {UI_TEXTS.workAssignment.noteLabel}
             </label>
+            {currentNote && currentNote.trim() && (
+              <div className="px-3 py-2 rounded-lg bg-slate-800/70 border border-slate-700 text-[11px] text-slate-300 leading-relaxed">
+                <span className="font-semibold text-indigo-300">Chỉ đạo / ghi chú hiện tại: </span>
+                <span className="whitespace-pre-line">{currentNote}</span>
+              </div>
+            )}
             <textarea
               rows={3}
               value={note}
               onChange={(e) => setNote(e.target.value)}
+              placeholder="Nhập nội dung chỉ đạo mới (để trống nếu giữ nguyên ghi chú cũ)..."
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>

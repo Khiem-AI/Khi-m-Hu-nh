@@ -79,6 +79,7 @@ export const MaintenanceTab: React.FC<MaintenanceTabProps> = ({
     maintenancePlans,
     maintenanceHistory,
     equipment,
+    employees,
     tickets,
     currentUser,
     deleteMaintenanceHistory,
@@ -95,6 +96,7 @@ export const MaintenanceTab: React.FC<MaintenanceTabProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [freqFilter, setFreqFilter] = useState<string>('ALL');
+  const [assigneeFilter, setAssigneeFilter] = useState<string>('ALL');
   const [resultFilter, setResultFilter] = useState<string>('ALL');
   const [workTypeFilter, setWorkTypeFilter] = useState<'ALL' | MaintenanceWorkType>('ALL');
 
@@ -129,17 +131,46 @@ export const MaintenanceTab: React.FC<MaintenanceTabProps> = ({
     setTimeout(() => setToastMsg(null), 4500);
   };
 
+  const assigneeOptions = useMemo(() => {
+    const names = new Set<string>();
+    employees.forEach((emp) => {
+      if (emp.tenNhanVien?.trim()) names.add(emp.tenNhanVien.trim());
+    });
+    maintenancePlans.forEach((p) => {
+      parseAssigneeNames(p.nguoiPhuTrach).forEach((name) => names.add(name));
+    });
+    return Array.from(names).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [employees, maintenancePlans]);
+
+  const explicitlyAssignedPlansCount = useMemo(
+    () => maintenancePlans.filter((p) => Boolean(p.nguoiGiaoViec?.trim())).length,
+    [maintenancePlans]
+  );
+
   // Filter plans
   const filteredPlans = maintenancePlans.filter((p) => {
+    const q = searchTerm.trim().toLowerCase();
     const matchSearch =
-      p.maThietBi.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      p.tenThietBi.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      p.nguoiPhuTrach.toLowerCase().includes(searchTerm.toLowerCase());
+      !q ||
+      p.id.toLowerCase().includes(q) ||
+      p.maThietBi.toLowerCase().includes(q) ||
+      p.tenThietBi.toLowerCase().includes(q) ||
+      p.nguoiPhuTrach.toLowerCase().includes(q) ||
+      (p.nguoiGiaoViec || '').toLowerCase().includes(q) ||
+      (p.ghiChu || '').toLowerCase().includes(q);
 
     const matchStatus = statusFilter === 'ALL' || p.trangThai === statusFilter;
     const matchFreq = freqFilter === 'ALL' || p.tanSuat === freqFilter;
+    const parsedAssignees = parseAssigneeNames(p.nguoiPhuTrach);
+    const matchAssignee =
+      assigneeFilter === 'ALL'
+        ? true
+        : assigneeFilter === 'ASSIGNED_ONLY'
+        ? Boolean(p.nguoiGiaoViec?.trim())
+        : parsedAssignees.some((n) => n.toLowerCase() === assigneeFilter.toLowerCase()) ||
+          p.nguoiPhuTrach.toLowerCase().includes(assigneeFilter.toLowerCase());
 
-    return matchSearch && matchStatus && matchFreq;
+    return matchSearch && matchStatus && matchFreq && matchAssignee;
   });
 
   // Filter history
@@ -565,7 +596,7 @@ export const MaintenanceTab: React.FC<MaintenanceTabProps> = ({
               placeholder={
                 activeSubTab === 'history'
                   ? 'Tìm theo mã máy, tên thiết bị, người làm, mô tả công việc...'
-                  : 'Tìm theo mã máy, tên thiết bị, người phụ trách...'
+                  : 'Tìm theo mã máy, mã PLAN, tên thiết bị, người phụ trách, người giao, nội dung chỉ đạo...'
               }
               className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-200 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
@@ -573,6 +604,23 @@ export const MaintenanceTab: React.FC<MaintenanceTabProps> = ({
 
           {activeSubTab === 'plans' || activeSubTab === 'calendar' ? (
             <>
+              <select
+                value={assigneeFilter}
+                onChange={(e) => setAssigneeFilter(e.target.value)}
+                className="px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                title="Lọc theo người phụ trách hoặc các việc đã giao"
+              >
+                <option value="ALL">Tất cả người phụ trách</option>
+                <option value="ASSIGNED_ONLY">
+                  Đã có lệnh giao việc ({explicitlyAssignedPlansCount})
+                </option>
+                {assigneeOptions.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
@@ -694,8 +742,37 @@ export const MaintenanceTab: React.FC<MaintenanceTabProps> = ({
       {/* Sub-tab 1: Kế hoạch bảo trì */}
       {activeSubTab === 'plans' && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between text-slate-400 text-[11px] px-1">
-            <span className="md:hidden text-slate-500">Chế độ thẻ thu gọn</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-slate-400 text-[11px] px-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() =>
+                  setAssigneeFilter((prev) => (prev === 'ASSIGNED_ONLY' ? 'ALL' : 'ASSIGNED_ONLY'))
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition ${
+                  assigneeFilter === 'ASSIGNED_ONLY'
+                    ? 'bg-indigo-600/25 border-indigo-500/50 text-indigo-200'
+                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-indigo-500/40'
+                }`}
+              >
+                <User className="w-3 h-3 text-indigo-400" />
+                <span>
+                  Đã có lệnh giao việc:{' '}
+                  <strong className="font-mono tabular-nums text-indigo-300">
+                    {explicitlyAssignedPlansCount}
+                  </strong>
+                </span>
+              </button>
+              {assigneeFilter !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setAssigneeFilter('ALL')}
+                  className="text-cyan-400 hover:text-cyan-300 font-semibold underline"
+                >
+                  Xem tất cả
+                </button>
+              )}
+            </div>
             <span className="font-mono tabular-nums ml-auto">
               Hiển thị: {filteredPlans.length}/{maintenancePlans.length} kế hoạch
             </span>
@@ -760,15 +837,22 @@ export const MaintenanceTab: React.FC<MaintenanceTabProps> = ({
                           {formatDateVN(plan.ngayBaoTriGanNhat)}
                         </span>
                       </div>
-                      <div className="col-span-2 flex items-center gap-1.5 truncate">
-                        <User className="w-3 h-3 text-slate-500 shrink-0" />
-                        <span className="text-slate-200 font-medium truncate">
-                          {assignees.length > 0 ? assignees.join(', ') : plan.nguoiPhuTrach}
-                        </span>
-                        {plan.nguoiGiaoViec && (
-                          <span className="text-slate-500 shrink-0">
-                            · Giao: {plan.nguoiGiaoViec}
+                      <div className="col-span-2 space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <User className="w-3 h-3 text-cyan-400 shrink-0" />
+                          <span className="text-slate-100 font-semibold">
+                            {assignees.length > 0 ? assignees.join(', ') : plan.nguoiPhuTrach}
                           </span>
+                          {plan.nguoiGiaoViec && (
+                            <span className="text-indigo-300 font-medium">
+                              · Giao bởi: {plan.nguoiGiaoViec}
+                            </span>
+                          )}
+                        </div>
+                        {plan.ghiChu && (
+                          <p className="text-[11px] text-slate-300 bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5 leading-relaxed whitespace-pre-line">
+                            {plan.ghiChu}
+                          </p>
                         )}
                       </div>
                     </div>
@@ -825,7 +909,7 @@ export const MaintenanceTab: React.FC<MaintenanceTabProps> = ({
                     <th className="py-3 px-4">Tần Suất</th>
                     <th className="py-3 px-4">Ngày Gần Nhất</th>
                     <th className="py-3 px-4">Ngày Kế Tiếp</th>
-                    <th className="py-3 px-4">Người Phụ Trách</th>
+                    <th className="py-3 px-4">Người Phụ Trách &amp; Chỉ Đạo</th>
                     <th className="py-3 px-4">Trạng Thái</th>
                     <th className="py-3 px-4 text-right">Thao Tác</th>
                   </tr>
@@ -833,30 +917,43 @@ export const MaintenanceTab: React.FC<MaintenanceTabProps> = ({
                 <tbody className="divide-y divide-slate-800 text-slate-300">
                   {filteredPlans.map((plan) => {
                     const eq = equipment.find((e) => e.maThietBi === plan.maThietBi);
+                    const planAssignees = parseAssigneeNames(plan.nguoiPhuTrach);
                     return (
                       <tr key={plan.id} className="hover:bg-slate-800/40 transition">
-                        <td className="py-3 px-4 font-mono font-bold text-cyan-400 whitespace-nowrap">
+                        <td className="py-3 px-4 font-mono font-bold text-cyan-400 whitespace-nowrap align-top">
                           {plan.maThietBi}
                         </td>
-                        <td className="py-3 px-4 font-semibold text-slate-100">
+                        <td className="py-3 px-4 font-semibold text-slate-100 align-top">
                           {plan.tenThietBi}
                         </td>
-                        <td className="py-3 px-4 text-slate-300">{plan.loaiBaoTri}</td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 text-slate-300 align-top whitespace-nowrap">{plan.loaiBaoTri}</td>
+                        <td className="py-3 px-4 align-top whitespace-nowrap">
                           <span className="font-medium text-slate-200 bg-slate-800 px-2 py-0.5 rounded border border-slate-700">
                             {plan.tanSuat}
                           </span>
                         </td>
-                        <td className="py-3 px-4 font-mono text-slate-300">
+                        <td className="py-3 px-4 font-mono text-slate-300 align-top whitespace-nowrap tabular-nums">
                           {formatDateVN(plan.ngayBaoTriGanNhat)}
                         </td>
-                        <td className="py-3 px-4 font-mono font-bold text-slate-100 whitespace-nowrap">
+                        <td className="py-3 px-4 font-mono font-bold text-slate-100 whitespace-nowrap align-top tabular-nums">
                           {formatDateVN(plan.ngayBaoTriTiepTheo)}
                         </td>
-                        <td className="py-3 px-4 text-slate-300 whitespace-nowrap">
-                          <div>{plan.nguoiPhuTrach}</div>
+                        <td className="py-3 px-4 text-slate-200 align-top min-w-[220px] max-w-[320px]">
+                          <div className="font-semibold text-slate-100 leading-snug">
+                            {planAssignees.length > 0 ? planAssignees.join(', ') : plan.nguoiPhuTrach}
+                          </div>
                           {plan.nguoiGiaoViec && (
-                            <div className="text-[10px] text-slate-500">Giao bởi: {plan.nguoiGiaoViec}</div>
+                            <div className="text-[11px] text-indigo-300 font-medium mt-0.5">
+                              Giao bởi: {plan.nguoiGiaoViec}
+                            </div>
+                          )}
+                          {plan.ghiChu && (
+                            <p
+                              title={plan.ghiChu}
+                              className="text-[11px] text-slate-400 mt-1 line-clamp-2 hover:line-clamp-none leading-relaxed whitespace-pre-line"
+                            >
+                              {plan.ghiChu}
+                            </p>
                           )}
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
@@ -1707,12 +1804,23 @@ export const MaintenanceTab: React.FC<MaintenanceTabProps> = ({
                               </strong>
                             </div>
                             <div className="flex items-center justify-between gap-2">
-                              <span className="flex items-center gap-1">
+                              <span className="flex items-center gap-1 shrink-0">
                                 <User className="w-3 h-3" />
                                 Phụ trách:
                               </span>
-                              <strong className="text-cyan-300 truncate">{plan.nguoiPhuTrach}</strong>
+                              <strong className="text-cyan-300 text-right">{plan.nguoiPhuTrach}</strong>
                             </div>
+                            {plan.nguoiGiaoViec && (
+                              <div className="flex items-center justify-between gap-2">
+                                <span>Người giao:</span>
+                                <strong className="text-indigo-300">{plan.nguoiGiaoViec}</strong>
+                              </div>
+                            )}
+                            {plan.ghiChu && (
+                              <p className="text-[11px] text-slate-300 bg-slate-900/90 border border-slate-800 rounded-lg px-2.5 py-1.5 mt-1 leading-relaxed whitespace-pre-line">
+                                {plan.ghiChu}
+                              </p>
+                            )}
                           </div>
 
                           {/* Quick date reschedule fallback (touch/keyboard friendly) */}
@@ -1949,6 +2057,7 @@ export const MaintenanceTab: React.FC<MaintenanceTabProps> = ({
           targetName={`${planToAssign.maThietBi} - ${planToAssign.tenThietBi}`}
           currentAssignee={planToAssign.nguoiPhuTrach}
           currentAssigner={planToAssign.nguoiGiaoViec}
+          currentNote={planToAssign.ghiChu}
           onAssigned={showToast}
         />
       )}

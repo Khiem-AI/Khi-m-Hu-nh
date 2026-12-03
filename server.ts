@@ -819,10 +819,25 @@ async function startServer() {
     email: string;
     isAdmin: boolean;
     authType: 'cloud' | 'internal';
+    issuedAt?: number;
     expiresAt: number;
   }
 
   const activeSessions = new Map<string, AuthSessionRecord>();
+  const revokedSessionTokens = new Set<string>();
+  const passwordResetRevokedAt = new Map<string, number>();
+  const MAX_REVOKED_TOKENS = 2000;
+  const SESSION_HMAC_KEY = crypto
+    .createHash('sha256')
+    .update(
+      (
+        process.env.CMMS_SESSION_SECRET ||
+        process.env.GDRIVE_BACKUP_SECRET ||
+        process.env.SMTP_PASS ||
+        `cmms-session-key-${firebaseProjectId}-v1`
+      ).trim()
+    )
+    .digest();
   const credentialsStore = new Map<string, StoredCredential>();
   const pendingCloudOps = new Map<string, PendingCloudOp>();
   const deletedDailyCheckIds = new Map<string, number>();
@@ -1354,17 +1369,132 @@ async function startServer() {
     }
   }
 
-  function createAuthSession(info: Omit<AuthSessionRecord, 'token' | 'expiresAt'>): AuthSessionRecord {
+  function revokeSessionToken(token: string): void {
+    const clean = token.trim();
+    if (!clean) return;
+    activeSessions.delete(clean);
+    if (revokedSessionTokens.size >= MAX_REVOKED_TOKENS) {
+      const oldest = revokedSessionTokens.values().next().value;
+      if (oldest) revokedSessionTokens.delete(oldest);
+    }
+    revokedSessionTokens.add(clean);
+  }
+
+  function signStatelessSessionToken(payload: {
+    sid: string;
+    maNhanVien: string;
+    tenNhanVien: string;
+    chucVu: string;
+    email: string;
+    isAdmin: boolean;
+    authType: 'cloud' | 'internal';
+    issuedAt: number;
+    expiresAt: number;
+  }): string {
+    const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sig = crypto.createHmac('sha256', SESSION_HMAC_KEY).update(encoded).digest('base64url');
+    return `v1.${encoded}.${sig}`;
+  }
+
+  function verifyStatelessSessionToken(token: string): AuthSessionRecord | null {
+    if (!token.startsWith('v1.') || revokedSessionTokens.has(token)) return null;
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const [, encoded, sig] = parts;
+    if (!encoded || !sig) return null;
+    const expectedSig = crypto
+      .createHmac('sha256', SESSION_HMAC_KEY)
+      .update(encoded)
+      .digest('base64url');
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+        maNhanVien?: unknown;
+        tenNhanVien?: unknown;
+        chucVu?: unknown;
+        email?: unknown;
+        isAdmin?: unknown;
+        authType?: unknown;
+        issuedAt?: unknown;
+        expiresAt?: unknown;
+      };
+      if (
+        typeof parsed.maNhanVien !== 'string' ||
+        !parsed.maNhanVien.trim() ||
+        typeof parsed.tenNhanVien !== 'string' ||
+        typeof parsed.expiresAt !== 'number' ||
+        parsed.expiresAt <= Date.now()
+      ) {
+        return null;
+      }
+      const empCodeKey = parsed.maNhanVien.trim().toUpperCase();
+      const issuedAt = typeof parsed.issuedAt === 'number' ? parsed.issuedAt : 0;
+      const resetAt = passwordResetRevokedAt.get(empCodeKey);
+      if (resetAt && issuedAt < resetAt) {
+        return null;
+      }
+      const record: AuthSessionRecord = {
+        token,
+        maNhanVien: parsed.maNhanVien.trim(),
+        tenNhanVien: parsed.tenNhanVien.trim(),
+        chucVu: typeof parsed.chucVu === 'string' ? parsed.chucVu : 'Nhân viên',
+        email: typeof parsed.email === 'string' ? parsed.email : '',
+        isAdmin: Boolean(parsed.isAdmin),
+        authType: parsed.authType === 'cloud' ? 'cloud' : 'internal',
+        issuedAt,
+        expiresAt: parsed.expiresAt,
+      };
+      // Rehydrate into in-memory map so subsequent requests are fast
+      if (activeSessions.size >= MAX_ACTIVE_SESSIONS) {
+        const oldestKey = activeSessions.keys().next().value;
+        if (oldestKey) activeSessions.delete(oldestKey);
+      }
+      activeSessions.set(token, record);
+      return record;
+    } catch {
+      return null;
+    }
+  }
+
+  function resolveSessionByToken(token: string): AuthSessionRecord | null {
+    const clean = token.trim();
+    if (!clean || revokedSessionTokens.has(clean)) return null;
+    const session = activeSessions.get(clean);
+    if (session) {
+      if (session.expiresAt <= Date.now()) {
+        activeSessions.delete(clean);
+        return null;
+      }
+      return session;
+    }
+    return verifyStatelessSessionToken(clean);
+  }
+
+  function createAuthSession(
+    info: Omit<AuthSessionRecord, 'token' | 'expiresAt' | 'issuedAt'>
+  ): AuthSessionRecord {
     pruneExpiredSessions();
     if (activeSessions.size >= MAX_ACTIVE_SESSIONS) {
       const oldestKey = activeSessions.keys().next().value;
       if (oldestKey) activeSessions.delete(oldestKey);
     }
-    const token = crypto.randomBytes(32).toString('hex');
+    const now = Date.now();
+    const expiresAt = now + SESSION_TTL_MS;
+    const token = signStatelessSessionToken({
+      sid: crypto.randomBytes(12).toString('hex'),
+      ...info,
+      issuedAt: now,
+      expiresAt,
+    });
     const record: AuthSessionRecord = {
       ...info,
       token,
-      expiresAt: Date.now() + SESSION_TTL_MS,
+      issuedAt: now,
+      expiresAt,
     };
     activeSessions.set(token, record);
     return record;
@@ -1375,14 +1505,8 @@ async function startServer() {
     if (authHeader.startsWith('Bearer ')) {
       const token = authHeader.slice(7).trim();
       if (token) {
-        const session = activeSessions.get(token);
-        if (session) {
-          if (session.expiresAt <= Date.now()) {
-            activeSessions.delete(token);
-            return null;
-          }
-          return session;
-        }
+        const session = resolveSessionByToken(token);
+        if (session) return session;
       }
     }
 
@@ -1391,13 +1515,7 @@ async function startServer() {
     if (requireCsrf && !isCsrfSafeMutation(req)) {
       return null;
     }
-    const session = activeSessions.get(cookieToken);
-    if (!session) return null;
-    if (session.expiresAt <= Date.now()) {
-      activeSessions.delete(cookieToken);
-      return null;
-    }
-    return session;
+    return resolveSessionByToken(cookieToken);
   }
 
   function broadcastWorkspaceEvent(payload: Record<string, unknown>): void {
@@ -1808,9 +1926,10 @@ async function startServer() {
     // Revoke existing active sessions of the target employee when Admin resets their password
     let revokedSessions = 0;
     if (isAdminReset) {
+      passwordResetRevokedAt.set(empCodeKey, Date.now());
       for (const [tok, rec] of activeSessions.entries()) {
         if (rec.maNhanVien.trim().toUpperCase() === empCodeKey) {
-          activeSessions.delete(tok);
+          revokeSessionToken(tok);
           revokedSessions += 1;
         }
       }
@@ -1829,11 +1948,11 @@ async function startServer() {
   app.post('/api/auth/logout', (req, res) => {
     const authHeader = req.headers.authorization || '';
     if (authHeader.startsWith('Bearer ')) {
-      activeSessions.delete(authHeader.slice(7).trim());
+      revokeSessionToken(authHeader.slice(7).trim());
     }
     const cookieToken = parseCookieValue(req, SESSION_COOKIE_NAME);
     if (cookieToken) {
-      activeSessions.delete(cookieToken);
+      revokeSessionToken(cookieToken);
     }
     clearSessionCookie(res);
     res.json({ ok: true });
