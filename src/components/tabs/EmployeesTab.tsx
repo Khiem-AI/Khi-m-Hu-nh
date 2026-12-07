@@ -4,10 +4,15 @@ import { UI_TEXTS } from '../../config/uiTexts';
 import { APP_VIEW_OPTIONS, Employee, UserRole } from '../../types/cmms';
 import {
   ADMIN_ONLY_VIEWS,
+  ALL_PERMISSION_RULES,
   COST_RESTRICTED_VIEWS,
+  DEFAULT_ENGINEER_VIEWS,
+  DEFAULT_TECHNICIAN_VIEWS,
   canAssignWork,
   canManageMaintenancePlans,
   canViewCosts,
+  getDefaultAllowedViewsForRole,
+  getDefaultRulesForRole,
   getEffectiveAllowedViews,
   getTodayISODate,
   isAdminLevel,
@@ -87,17 +92,11 @@ export const EmployeesTab: React.FC = () => {
   const [anhDaiDien, setAnhDaiDien] = useState(
     'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80'
   );
-  const [newAllowedViews, setNewAllowedViews] = useState<string[]>(
-    APP_VIEW_OPTIONS.filter(
-      (v) =>
-        ![
-          'employees',
-          'logs',
-          'email_alerts',
-          ...(ADMIN_ONLY_VIEWS as readonly string[]),
-          ...(COST_RESTRICTED_VIEWS as readonly string[]),
-        ].includes(v.id)
-    ).map((v) => v.id)
+  const [newAllowedViews, setNewAllowedViews] = useState<string[]>(() =>
+    getDefaultAllowedViewsForRole('Kỹ thuật viên')
+  );
+  const [newRules, setNewRules] = useState<string[]>(() =>
+    getDefaultRulesForRole('Kỹ thuật viên')
   );
 
   // Edit employee state
@@ -257,34 +256,69 @@ export const EmployeesTab: React.FC = () => {
   const isPlanEditRestrictedRole = (role: UserRole, empCode?: string) =>
     !canManageMaintenancePlans({ maNhanVien: empCode || '', chucVu: role } as Employee);
 
-  const getDefaultViewsForRole = (role: UserRole, empCode?: string): string[] => {
-    if (isAdminRole(role, empCode)) {
-      return APP_VIEW_OPTIONS.map((v) => v.id);
+  const INTERNAL_DENY_RULES = new Set([
+    'DENY_PROFILE',
+    'DENY_MORNING_CHECKS',
+    'DENY_UTILITY_CONNECTIVITY',
+    'DENY_COMPRESSOR_RUNTIME',
+    'DENY_MONTHLY_REPORT',
+    'DENY_ASSIGN_WORK',
+  ]);
+
+  const buildPersistedPermissions = (
+    selectedViews: string[],
+    selectedRules: string[],
+    role: UserRole,
+    empCode?: string
+  ) => {
+    const allowAdminViews = isAdminRole(role, empCode);
+    const costRestricted = isCostRestrictedRole(role, empCode);
+    const planEditRestricted = isPlanEditRestrictedRole(role, empCode);
+    const sanitizedViews = Array.from(
+      new Set(
+        selectedViews.filter(
+          (id) =>
+            (allowAdminViews || !(ADMIN_ONLY_VIEWS as readonly string[]).includes(id)) &&
+            (!costRestricted || !(COST_RESTRICTED_VIEWS as readonly string[]).includes(id))
+        )
+      )
+    );
+    const sanitizedRules = Array.from(
+      new Set(
+        selectedRules.filter((r) => {
+          if (INTERNAL_DENY_RULES.has(r) || r === 'ASSIGN_WORK') {
+            return false;
+          }
+          if (costRestricted && r === 'MANAGE_COSTS') return false;
+          if (planEditRestricted && (r === 'MANAGE_PLANS' || r === 'ALL')) return false;
+          return true;
+        })
+      )
+    );
+    if (allowAdminViews || selectedRules.includes('ASSIGN_WORK')) {
+      sanitizedRules.push('ASSIGN_WORK');
+    } else {
+      sanitizedRules.push('DENY_ASSIGN_WORK');
     }
-    if (
-      role === 'Director' ||
-      role === 'Người quản lý' ||
-      role === 'Kỹ sư thiết bị' ||
-      role === 'Trưởng phòng Kỹ thuật'
-    ) {
-      return APP_VIEW_OPTIONS.filter(
-        (v) =>
-          (role === 'Director' || role === 'Người quản lý' || v.id !== 'employees') &&
-          !(ADMIN_ONLY_VIEWS as readonly string[]).includes(v.id)
-      ).map((v) => v.id);
+    if (!allowAdminViews && !sanitizedViews.includes('profile')) {
+      sanitizedRules.push('DENY_PROFILE');
     }
-    return [
-      'dashboard',
-      'my_tasks',
-      'morning_checks',
-      'equipment',
-      'maintenance',
-      'tickets',
-      'projects',
-      'spare_parts',
-      'documents',
-      'energy',
-    ];
+    if (!allowAdminViews && !sanitizedViews.includes('morning_checks')) {
+      sanitizedRules.push('DENY_MORNING_CHECKS');
+    }
+    if (!allowAdminViews && !sanitizedViews.includes('utility_connectivity')) {
+      sanitizedRules.push('DENY_UTILITY_CONNECTIVITY');
+    }
+    if (!allowAdminViews && !sanitizedViews.includes('compressor_runtime')) {
+      sanitizedRules.push('DENY_COMPRESSOR_RUNTIME');
+    }
+    if (!allowAdminViews && !costRestricted && !sanitizedViews.includes('monthly_report')) {
+      sanitizedRules.push('DENY_MONTHLY_REPORT');
+    }
+    return {
+      allowedViews: sanitizedViews.length > 0 ? sanitizedViews : ['dashboard'],
+      quyenHan: sanitizedRules,
+    };
   };
 
   const handleOpenEdit = (emp: Employee) => {
@@ -302,13 +336,17 @@ export const EmployeesTab: React.FC = () => {
     setEditNghiPhepNam(emp.ngayNghiPhepNam ?? 12);
     setEditNghiPhepDaDung(emp.ngayNghiPhepDaDung ?? 0);
     setEditAnhDaiDien(emp.anhDaiDien || '');
-    const baseRules = (emp.quyenHan || ['VIEW_EQUIPMENT', 'EXECUTE_PLANS', 'PROCESS_TICKETS']).filter(
-      (r) => r !== 'ASSIGN_WORK' && r !== 'DENY_ASSIGN_WORK'
+    const rawRules =
+      emp.quyenHan && emp.quyenHan.length > 0
+        ? emp.quyenHan
+        : getDefaultRulesForRole(emp.chucVu, emp.maNhanVien);
+    const baseRules = rawRules.filter(
+      (r) => r !== 'ASSIGN_WORK' && !INTERNAL_DENY_RULES.has(r)
     );
     if (canAssignWork(emp)) {
       baseRules.push('ASSIGN_WORK');
     }
-    setEditRules(baseRules);
+    setEditRules(Array.from(new Set(baseRules)));
     setEditAllowedViews(getEffectiveAllowedViews(emp));
   };
 
@@ -322,38 +360,12 @@ export const EmployeesTab: React.FC = () => {
       return;
     }
 
-    const allowAdminViews = isAdminRole(editChucVu, editingEmployee.maNhanVien);
-    const costRestricted = isCostRestrictedRole(editChucVu, editingEmployee.maNhanVien);
-    const planEditRestricted = isPlanEditRestrictedRole(editChucVu, editingEmployee.maNhanVien);
-    const sanitizedViews = editAllowedViews.filter(
-      (id) =>
-        (allowAdminViews || !(ADMIN_ONLY_VIEWS as readonly string[]).includes(id)) &&
-        (!costRestricted || !(COST_RESTRICTED_VIEWS as readonly string[]).includes(id))
+    const { allowedViews, quyenHan } = buildPersistedPermissions(
+      editAllowedViews,
+      editRules,
+      editChucVu,
+      editingEmployee.maNhanVien
     );
-    const sanitizedRules = editRules.filter((r) => {
-      if (
-        r === 'DENY_MORNING_CHECKS' ||
-        r === 'DENY_MONTHLY_REPORT' ||
-        r === 'ASSIGN_WORK' ||
-        r === 'DENY_ASSIGN_WORK'
-      ) {
-        return false;
-      }
-      if (costRestricted && r === 'MANAGE_COSTS') return false;
-      if (planEditRestricted && (r === 'MANAGE_PLANS' || r === 'ALL')) return false;
-      return true;
-    });
-    if (allowAdminViews || editRules.includes('ASSIGN_WORK')) {
-      sanitizedRules.push('ASSIGN_WORK');
-    } else {
-      sanitizedRules.push('DENY_ASSIGN_WORK');
-    }
-    if (!allowAdminViews && !sanitizedViews.includes('morning_checks')) {
-      sanitizedRules.push('DENY_MORNING_CHECKS');
-    }
-    if (!allowAdminViews && !costRestricted && !sanitizedViews.includes('monthly_report')) {
-      sanitizedRules.push('DENY_MONTHLY_REPORT');
-    }
 
     updateEmployee({
       ...editingEmployee,
@@ -367,8 +379,8 @@ export const EmployeesTab: React.FC = () => {
       ngayNghiPhepNam: Math.max(0, Math.min(365, Number(editNghiPhepNam) || 0)),
       ngayNghiPhepDaDung: Math.max(0, Math.min(365, Number(editNghiPhepDaDung) || 0)),
       anhDaiDien: editAnhDaiDien || editingEmployee.anhDaiDien,
-      quyenHan: sanitizedRules,
-      allowedViews: sanitizedViews.length > 0 ? sanitizedViews : ['dashboard'],
+      quyenHan,
+      allowedViews,
     });
 
     if (trimmedNewPass) {
@@ -388,32 +400,14 @@ export const EmployeesTab: React.FC = () => {
     if (!isAdminLevel(currentUser)) return;
     if (!maNhanVien.trim() || !tenNhanVien.trim()) return;
 
-    const defaultRules =
-      chucVu === 'Admin' || chucVu === 'Owner' || chucVu === 'Quản trị viên'
-        ? ['ALL', 'SYSTEM_ADMIN', 'MANAGE_EQUIPMENT', 'MANAGE_PLANS', 'MANAGE_TICKETS', 'MANAGE_SPARE_PARTS', 'MANAGE_EMPLOYEES', 'ASSIGN_WORK']
-        : chucVu === 'Người quản lý' || chucVu === 'Director' || chucVu === 'Trưởng phòng Kỹ thuật'
-        ? ['MANAGE_EQUIPMENT', 'MANAGE_PLANS', 'MANAGE_HISTORY', 'MANAGE_TICKETS', 'MANAGE_SPARE_PARTS', 'MANAGE_WAREHOUSE', 'MANAGE_ENERGY', 'MANAGE_COSTS', 'MANAGE_EMPLOYEES', 'EXPORT_DATA', 'APPROVE_MAINTENANCE', 'ASSIGN_WORK']
-        : chucVu === 'Kỹ sư thiết bị'
-        ? ['MANAGE_EQUIPMENT', 'MANAGE_PLANS', 'MANAGE_TICKETS', 'MANAGE_SPARE_PARTS', 'EXPORT_DATA', 'ASSIGN_WORK']
-        : ['VIEW_EQUIPMENT', 'EXECUTE_PLANS', 'PROCESS_TICKETS', 'REQUEST_SPARE_PARTS', 'DENY_ASSIGN_WORK'];
-
-    const allowAdminViews = isAdminRole(chucVu, maNhanVien);
-    const costRestricted = isCostRestrictedRole(chucVu, maNhanVien);
-    const sanitizedNewViews = newAllowedViews.filter(
-      (id) =>
-        (allowAdminViews || !(ADMIN_ONLY_VIEWS as readonly string[]).includes(id)) &&
-        (!costRestricted || !(COST_RESTRICTED_VIEWS as readonly string[]).includes(id))
-    );
-    const finalNewRules = [...defaultRules];
-    if (!allowAdminViews && !sanitizedNewViews.includes('morning_checks')) {
-      finalNewRules.push('DENY_MORNING_CHECKS');
-    }
-    if (!allowAdminViews && !costRestricted && !sanitizedNewViews.includes('monthly_report')) {
-      finalNewRules.push('DENY_MONTHLY_REPORT');
-    }
-
     const newEmpCode = maNhanVien.trim().toUpperCase();
     const initialPass = (password || '123456').trim();
+    const { allowedViews, quyenHan } = buildPersistedPermissions(
+      newAllowedViews,
+      newRules,
+      chucVu,
+      newEmpCode
+    );
 
     addEmployee({
       maNhanVien: newEmpCode,
@@ -430,8 +424,8 @@ export const EmployeesTab: React.FC = () => {
       email,
       username: newEmpCode,
       password: initialPass,
-      quyenHan: finalNewRules,
-      allowedViews: sanitizedNewViews.length > 0 ? sanitizedNewViews : ['dashboard'],
+      quyenHan,
+      allowedViews,
       anhDaiDien:
         anhDaiDien ||
         'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80',
@@ -445,6 +439,9 @@ export const EmployeesTab: React.FC = () => {
 
     setMaNhanVien('');
     setTenNhanVien('');
+    setChucVu('Kỹ thuật viên');
+    setNewAllowedViews(getDefaultAllowedViewsForRole('Kỹ thuật viên'));
+    setNewRules(getDefaultRulesForRole('Kỹ thuật viên'));
     setSoDienThoai('');
     setEmail('');
     setNgaySinh('');
@@ -559,14 +556,23 @@ export const EmployeesTab: React.FC = () => {
           <div>
             <span className="font-bold text-slate-100 block">Quyền Hạn Hiện Tại (Rules Active):</span>
             <div className="flex flex-wrap gap-1 mt-1">
-              {(currentUser.quyenHan || ['ALL']).slice(0, 4).map((r) => (
-                <span key={r} className="px-1.5 py-0.5 rounded text-[10px] bg-slate-800 text-cyan-400 border border-slate-700 font-mono">
-                  {r}
-                </span>
-              ))}
-              {(currentUser.quyenHan?.length || 0) > 4 && (
-                <span className="text-[10px] text-slate-400">+{(currentUser.quyenHan?.length || 0) - 4} quyền khác</span>
-              )}
+              {(() => {
+                const visibleRules = (currentUser.quyenHan || ['ALL']).filter(
+                  (r) => !INTERNAL_DENY_RULES.has(r)
+                );
+                return (
+                  <>
+                    {visibleRules.slice(0, 4).map((r) => (
+                      <span key={r} className="px-1.5 py-0.5 rounded text-[10px] bg-slate-800 text-cyan-400 border border-slate-700 font-mono">
+                        {r}
+                      </span>
+                    ))}
+                    {visibleRules.length > 4 && (
+                      <span className="text-[10px] text-slate-400">+{visibleRules.length - 4} quyền khác</span>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -580,27 +586,37 @@ export const EmployeesTab: React.FC = () => {
             Owner / Admin (ID1460)
           </div>
           <p className="text-[11px] text-slate-400">
-            Toàn quyền hệ thống, sao lưu & khôi phục dữ liệu (Backup), phân quyền view cho từng nhân sự.
+            Toàn quyền hệ thống (22/22 giao diện), sao lưu &amp; khôi phục dữ liệu, thêm/bớt quyền giao diện và quyền thao tác cho từng nhân sự.
           </p>
         </div>
 
         <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 text-xs space-y-1.5">
-          <div className="flex items-center gap-2 text-emerald-400 font-bold">
-            <ShieldCheck className="w-4 h-4" />
-            Kỹ Sư Thiết Bị
+          <div className="flex items-center justify-between gap-2 text-emerald-400 font-bold">
+            <span className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4" />
+              Kỹ Sư Thiết Bị
+            </span>
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30">
+              {DEFAULT_ENGINEER_VIEWS.length}/{APP_VIEW_OPTIONS.length} cơ bản
+            </span>
           </div>
           <p className="text-[11px] text-slate-400">
-            Giao việc thiết bị, lập kế hoạch bảo trì, tiếp nhận báo cáo hoàn thành qua email, quản lý kho & năng lượng.
+            Mặc định {DEFAULT_ENGINEER_VIEWS.length}/{APP_VIEW_OPTIONS.length} giao diện &amp; 8 quyền quản lý (giao việc, thiết bị, kế hoạch, tickets, kho, năng lượng, chi phí). Mọi thay đổi thêm/bớt do Admin cấp bổ sung.
           </p>
         </div>
 
         <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 text-xs space-y-1.5">
-          <div className="flex items-center gap-2 text-cyan-400 font-bold">
-            <ShieldCheck className="w-4 h-4" />
-            Kỹ Thuật Viên / Vận Hành
+          <div className="flex items-center justify-between gap-2 text-cyan-400 font-bold">
+            <span className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4" />
+              Kỹ Thuật Viên / Vận Hành
+            </span>
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30">
+              {DEFAULT_TECHNICIAN_VIEWS.length}/{APP_VIEW_OPTIONS.length} cơ bản
+            </span>
           </div>
           <p className="text-[11px] text-slate-400">
-            Thực hiện bảo trì, chụp ảnh trước/sau, chỉnh sửa thiết bị, tickets, dụng cụ, phụ tùng &amp; lịch sử bảo trì (không xóa; chỉ xem kế hoạch bảo trì; ẩn giao việc trừ khi Admin cấp quyền ASSIGN_WORK; ẩn thông tin chi phí).
+            Mặc định {DEFAULT_TECHNICIAN_VIEWS.length}/{APP_VIEW_OPTIONS.length} giao diện &amp; 3 quyền thực thi (thực hiện kế hoạch, xử lý tickets, yêu cầu phụ tùng; ẩn chi phí &amp; giao việc). Admin có thể thêm/bớt quyền riêng cho từng nhân sự.
           </p>
         </div>
       </div>
@@ -1075,6 +1091,19 @@ export const EmployeesTab: React.FC = () => {
                   <label className="text-xs text-cyan-300 font-bold flex items-center gap-1.5">
                     <LayoutGrid className="w-3.5 h-3.5" />
                     Phân Quyền Giao Diện (View Permissions - Tùy Chọn)
+                    <span className="ml-1 px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-mono text-[10px]">
+                      {
+                        APP_VIEW_OPTIONS.filter((v) => {
+                          const isAdminOnly = (ADMIN_ONLY_VIEWS as readonly string[]).includes(v.id);
+                          const isCostOnly = (COST_RESTRICTED_VIEWS as readonly string[]).includes(v.id);
+                          const locked =
+                            (isAdminOnly && !isAdminRole(editChucVu, editingEmployee.maNhanVien)) ||
+                            (isCostOnly && isCostRestrictedRole(editChucVu, editingEmployee.maNhanVien));
+                          return !locked && editAllowedViews.includes(v.id);
+                        }).length
+                      }
+                      /{APP_VIEW_OPTIONS.length}
+                    </span>
                   </label>
                   <div className="flex items-center gap-2 text-[11px]">
                     <button
@@ -1097,9 +1126,14 @@ export const EmployeesTab: React.FC = () => {
                     <span className="text-slate-600">•</span>
                     <button
                       type="button"
-                      onClick={() =>
-                        setEditAllowedViews(getDefaultViewsForRole(editChucVu, editingEmployee.maNhanVien))
-                      }
+                      onClick={() => {
+                        setEditAllowedViews(
+                          getDefaultAllowedViewsForRole(editChucVu, editingEmployee.maNhanVien)
+                        );
+                        setEditRules(
+                          getDefaultRulesForRole(editChucVu, editingEmployee.maNhanVien)
+                        );
+                      }}
                       className="text-indigo-400 hover:underline font-semibold"
                     >
                       Mặc Định Theo Vai Trò
@@ -1154,25 +1188,22 @@ export const EmployeesTab: React.FC = () => {
               </div>
 
               <div>
-                <label className="text-xs text-slate-300 font-semibold block mb-1">
-                  Quyền Hạn Thao Tác (Rules)
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-xs text-slate-300 font-semibold">
+                    Quyền Hạn Thao Tác (Rules)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditRules(getDefaultRulesForRole(editChucVu, editingEmployee.maNhanVien))
+                    }
+                    className="text-[11px] text-indigo-400 hover:underline font-semibold"
+                  >
+                    Mặc Định Rules
+                  </button>
+                </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-                  {[
-                    'ALL',
-                    'ASSIGN_WORK',
-                    'MANAGE_EQUIPMENT',
-                    'MANAGE_PLANS',
-                    'MANAGE_TICKETS',
-                    'MANAGE_SPARE_PARTS',
-                    'MANAGE_WAREHOUSE',
-                    'MANAGE_ENERGY',
-                    'MANAGE_COSTS',
-                    'MANAGE_EMPLOYEES',
-                    'EXECUTE_PLANS',
-                    'PROCESS_TICKETS',
-                    'REQUEST_SPARE_PARTS',
-                  ].map((rule) => {
+                  {ALL_PERMISSION_RULES.map((rule) => {
                     const costRestricted = isCostRestrictedRole(editChucVu, editingEmployee.maNhanVien);
                     const planEditRestricted = isPlanEditRestrictedRole(editChucVu, editingEmployee.maNhanVien);
                     const isRoleAdmin = isAdminRole(editChucVu, editingEmployee.maNhanVien);
@@ -1202,7 +1233,7 @@ export const EmployeesTab: React.FC = () => {
                           onChange={(e) => {
                             if (ruleLocked) return;
                             if (e.target.checked) {
-                              setEditRules([...editRules, rule]);
+                              setEditRules(Array.from(new Set([...editRules, rule])));
                             } else {
                               setEditRules(editRules.filter((r) => r !== rule));
                             }
@@ -1216,6 +1247,9 @@ export const EmployeesTab: React.FC = () => {
                     );
                   })}
                 </div>
+                <p className="text-[11px] text-slate-400 mt-1.5">
+                  Admin có thể bật/tắt bổ sung bất kỳ giao diện hoặc quyền thao tác nào ngoài bộ quyền cơ bản của vai trò.
+                </p>
               </div>
 
               <div className="pt-2 flex justify-end gap-2">
@@ -1305,7 +1339,8 @@ export const EmployeesTab: React.FC = () => {
                     onChange={(e) => {
                       const nextRole = e.target.value as UserRole;
                       setChucVu(nextRole);
-                      setNewAllowedViews(getDefaultViewsForRole(nextRole));
+                      setNewAllowedViews(getDefaultAllowedViewsForRole(nextRole, maNhanVien));
+                      setNewRules(getDefaultRulesForRole(nextRole, maNhanVien));
                     }}
                     className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   >
@@ -1398,28 +1433,54 @@ export const EmployeesTab: React.FC = () => {
 
               {/* Optional User View Permissions */}
               <div className="p-3.5 rounded-2xl bg-slate-950/60 border border-slate-800 space-y-2">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs text-cyan-300 font-bold flex items-center gap-1.5">
                     <LayoutGrid className="w-3.5 h-3.5" />
                     Phân Quyền View Tùy Chọn
+                    <span className="ml-1 px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-mono text-[10px]">
+                      {
+                        APP_VIEW_OPTIONS.filter((v) => {
+                          const isAdminOnly = (ADMIN_ONLY_VIEWS as readonly string[]).includes(v.id);
+                          const isCostOnly = (COST_RESTRICTED_VIEWS as readonly string[]).includes(v.id);
+                          const locked =
+                            (isAdminOnly && !isAdminRole(chucVu, maNhanVien)) ||
+                            (isCostOnly && isCostRestrictedRole(chucVu, maNhanVien));
+                          return !locked && newAllowedViews.includes(v.id);
+                        }).length
+                      }
+                      /{APP_VIEW_OPTIONS.length}
+                    </span>
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const allowAdmin = isAdminRole(chucVu, maNhanVien);
-                      const costRestricted = isCostRestrictedRole(chucVu, maNhanVien);
-                      setNewAllowedViews(
-                        APP_VIEW_OPTIONS.filter(
-                          (v) =>
-                            (allowAdmin || !(ADMIN_ONLY_VIEWS as readonly string[]).includes(v.id)) &&
-                            (!costRestricted || !(COST_RESTRICTED_VIEWS as readonly string[]).includes(v.id))
-                        ).map((v) => v.id)
-                      );
-                    }}
-                    className="text-[11px] text-cyan-400 hover:underline font-semibold"
-                  >
-                    Chọn Tất Cả
-                  </button>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const allowAdmin = isAdminRole(chucVu, maNhanVien);
+                        const costRestricted = isCostRestrictedRole(chucVu, maNhanVien);
+                        setNewAllowedViews(
+                          APP_VIEW_OPTIONS.filter(
+                            (v) =>
+                              (allowAdmin || !(ADMIN_ONLY_VIEWS as readonly string[]).includes(v.id)) &&
+                              (!costRestricted || !(COST_RESTRICTED_VIEWS as readonly string[]).includes(v.id))
+                          ).map((v) => v.id)
+                        );
+                      }}
+                      className="text-cyan-400 hover:underline font-semibold"
+                    >
+                      Chọn Tất Cả
+                    </button>
+                    <span className="text-slate-600">•</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewAllowedViews(getDefaultAllowedViewsForRole(chucVu, maNhanVien));
+                        setNewRules(getDefaultRulesForRole(chucVu, maNhanVien));
+                      }}
+                      className="text-indigo-400 hover:underline font-semibold"
+                    >
+                      Mặc Định Theo Vai Trò
+                    </button>
+                  </div>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
                   {APP_VIEW_OPTIONS.map((v) => {
@@ -1460,6 +1521,66 @@ export const EmployeesTab: React.FC = () => {
                             Quản lý / KS
                           </span>
                         )}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-xs text-slate-300 font-semibold">
+                    Quyền Hạn Thao Tác (Rules)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setNewRules(getDefaultRulesForRole(chucVu, maNhanVien))}
+                    className="text-[11px] text-indigo-400 hover:underline font-semibold"
+                  >
+                    Mặc Định Rules
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-xs">
+                  {ALL_PERMISSION_RULES.map((rule) => {
+                    const costRestricted = isCostRestrictedRole(chucVu, maNhanVien);
+                    const planEditRestricted = isPlanEditRestrictedRole(chucVu, maNhanVien);
+                    const isRoleAdmin = isAdminRole(chucVu, maNhanVien);
+                    const ruleLocked =
+                      (rule === 'MANAGE_COSTS' && costRestricted) ||
+                      ((rule === 'MANAGE_PLANS' || rule === 'ALL') && planEditRestricted) ||
+                      (rule === 'ASSIGN_WORK' && isRoleAdmin);
+                    const isChecked =
+                      rule === 'ASSIGN_WORK' && isRoleAdmin
+                        ? true
+                        : !ruleLocked && newRules.includes(rule);
+                    return (
+                      <label
+                        key={rule}
+                        className={`flex items-center gap-2 p-1.5 rounded-lg border transition ${
+                          ruleLocked
+                            ? 'bg-slate-900/50 border-slate-800 text-slate-500 cursor-not-allowed opacity-60'
+                            : isChecked
+                            ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300 font-bold cursor-pointer'
+                            : 'bg-slate-800 border-slate-700 text-slate-400 cursor-pointer'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          disabled={ruleLocked}
+                          onChange={(e) => {
+                            if (ruleLocked) return;
+                            if (e.target.checked) {
+                              setNewRules(Array.from(new Set([...newRules, rule])));
+                            } else {
+                              setNewRules(newRules.filter((r) => r !== rule));
+                            }
+                          }}
+                          className="rounded text-indigo-600 focus:ring-0 disabled:opacity-40"
+                        />
+                        <span className="font-mono text-[10px] truncate">
+                          {rule === 'ASSIGN_WORK' ? 'ASSIGN_WORK (Giao việc)' : rule}
+                        </span>
                       </label>
                     );
                   })}

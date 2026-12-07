@@ -16,9 +16,11 @@ import {
   canManageMaintenancePlans,
   DEFAULT_MORNING_CHECK_TEMPLATES,
   formatDateVN,
+  getDailyAreaCheckProgress,
   getScheduledDatesForAreaCheck,
   getWeekdayLabelVN,
   getWeekMonToSatRange,
+  isDailyAreaCheckCompleted,
   matchesAssignee,
   WEEK_DAYS_MON_SAT,
 } from '../../utils/cmmsLogic';
@@ -52,6 +54,10 @@ import {
   SlidersHorizontal,
   Maximize2,
   ImagePlus,
+  Bell,
+  BellRing,
+  BellOff,
+  CheckCheck,
 } from 'lucide-react';
 
 const AREAS: DailyInspectionArea[] = ['Vòng trong', 'Vòng Ngoài', 'Phòng Utility'];
@@ -197,18 +203,25 @@ export const MorningChecksTab: React.FC = () => {
     submitDailyAreaCheckReport,
     deleteDailyAreaCheck,
     triggerWebNotification,
+    browserNotificationPermission,
+    requestBrowserNotificationPermission,
+    morningCheckPopupEnabled,
+    setMorningCheckPopupEnabled,
+    triggerMorningCheckPopupReminder,
   } = useCMMS();
 
   const canManageAssignments = canManageMaintenancePlans(currentUser);
   const canDelete = canDeleteRecords(currentUser);
   const todayYmd = getTodayYmd();
 
+  const [workSection, setWorkSection] = useState<'ACTIVE' | 'COMPLETED' | 'ALL'>('ACTIVE');
   const [selectedArea, setSelectedArea] = useState<'Tất cả' | DailyInspectionArea>('Tất cả');
   const [filterStatus, setFilterStatus] = useState<string>('Tất cả');
   const [filterDate, setFilterDate] = useState<string>('');
   const [onlyMyChecks, setOnlyMyChecks] = useState<boolean>(!canManageAssignments);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastShowCompletedAction, setToastShowCompletedAction] = useState<boolean>(false);
   const [selectedPreviewDayByCheck, setSelectedPreviewDayByCheck] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -293,9 +306,13 @@ export const MorningChecksTab: React.FC = () => {
     });
   }, [morningCheckTemplates, isBatchModalOpen]);
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, showCompletedAction = false) => {
     setToastMsg(msg);
-    window.setTimeout(() => setToastMsg(null), 4000);
+    setToastShowCompletedAction(showCompletedAction);
+    window.setTimeout(() => {
+      setToastMsg(null);
+      setToastShowCompletedAction(false);
+    }, 5500);
   };
 
   const formScheduledPreview = useMemo(() => {
@@ -324,19 +341,24 @@ export const MorningChecksTab: React.FC = () => {
 
   const stats = useMemo(() => {
     const total = dailyAreaChecks.length;
-    const completed = dailyAreaChecks.filter((c) => c.trangThai === 'Đã hoàn thành').length;
-    const pending = dailyAreaChecks.filter((c) => c.trangThai !== 'Đã hoàn thành').length;
+    const completed = dailyAreaChecks.filter((c) => isDailyAreaCheckCompleted(c)).length;
+    const pending = dailyAreaChecks.filter((c) => !isDailyAreaCheckCompleted(c)).length;
     const issues = dailyAreaChecks.filter(
       (c) => c.ketQua === 'Có sự cố' || c.ketQua === 'Cần theo dõi'
     ).length;
     const myPending = dailyAreaChecks.filter(
-      (c) => matchesAssignee(c.nguoiDuocGiao, currentUser) && c.trangThai !== 'Đã hoàn thành'
+      (c) => matchesAssignee(c.nguoiDuocGiao, currentUser) && !isDailyAreaCheckCompleted(c)
     ).length;
+    const myTodayPending = dailyAreaChecks.filter((c) => {
+      if (!matchesAssignee(c.nguoiDuocGiao, currentUser)) return false;
+      const p = getDailyAreaCheckProgress(c, todayYmd);
+      return !p.isFullyCompleted && p.isTodayScheduled && !p.isTodayCompleted;
+    }).length;
     const todayCount = dailyAreaChecks.filter((c) => {
       const scheduled = getScheduledDatesForAreaCheck(c);
       return scheduled.includes(todayYmd) || c.ngayKiemTra === todayYmd;
     }).length;
-    return { total, completed, pending, issues, myPending, todayCount };
+    return { total, completed, pending, issues, myPending, myTodayPending, todayCount };
   }, [dailyAreaChecks, currentUser, todayYmd]);
 
   const areaLatestSummary = useMemo(() => {
@@ -346,13 +368,13 @@ export const MorningChecksTab: React.FC = () => {
         [...items].sort((a, b) =>
           (b.ngayKetThuc || b.ngayKiemTra).localeCompare(a.ngayKetThuc || a.ngayKiemTra)
         )[0] || null;
-      const doneCount = items.filter((c) => c.trangThai === 'Đã hoàn thành').length;
-      const pendingCount = items.filter((c) => c.trangThai !== 'Đã hoàn thành').length;
+      const doneCount = items.filter((c) => isDailyAreaCheckCompleted(c)).length;
+      const pendingCount = items.filter((c) => !isDailyAreaCheckCompleted(c)).length;
       return { area, latest, total: items.length, doneCount, pendingCount };
     });
   }, [dailyAreaChecks]);
 
-  const filteredChecks = useMemo(() => {
+  const baseFilteredChecks = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return dailyAreaChecks
       .filter((item) => {
@@ -404,6 +426,22 @@ export const MorningChecksTab: React.FC = () => {
     currentUser,
     todayYmd,
   ]);
+
+  const sectionCounts = useMemo(() => {
+    const active = baseFilteredChecks.filter((item) => !isDailyAreaCheckCompleted(item)).length;
+    const completed = baseFilteredChecks.filter((item) => isDailyAreaCheckCompleted(item)).length;
+    return { active, completed, all: baseFilteredChecks.length };
+  }, [baseFilteredChecks]);
+
+  const filteredChecks = useMemo(() => {
+    if (workSection === 'ACTIVE') {
+      return baseFilteredChecks.filter((item) => !isDailyAreaCheckCompleted(item));
+    }
+    if (workSection === 'COMPLETED') {
+      return baseFilteredChecks.filter((item) => isDailyAreaCheckCompleted(item));
+    }
+    return baseFilteredChecks;
+  }, [baseFilteredChecks, workSection]);
 
   // Template Modal Handlers
   const handleOpenTemplateModal = (area: DailyInspectionArea = 'Vòng trong') => {
@@ -714,6 +752,21 @@ export const MorningChecksTab: React.FC = () => {
       ])
     ).slice(0, 4);
 
+    const prevProgress = getDailyAreaCheckProgress(reportingCheck, todayYmd);
+    const simulatedReports: DailyAreaDayReport[] = [
+      ...(reportingCheck.baoCaoTheoNgay || []).filter((r) => r.ngay !== reportDate),
+      {
+        ngay: reportDate,
+        trangThai: reportStatus,
+        ketQua: reportResult,
+        baoCaoThucTe: reportText.trim(),
+      },
+    ];
+    const nextProgress = getDailyAreaCheckProgress(
+      { ...reportingCheck, baoCaoTheoNgay: simulatedReports },
+      todayYmd
+    );
+
     submitDailyAreaCheckReport({
       id: reportingCheck.id,
       ngayBaoCao: reportDate,
@@ -724,12 +777,35 @@ export const MorningChecksTab: React.FC = () => {
       anhDinhKem: finalPhotos,
     });
     setSelectedPreviewDayByCheck((prev) => ({ ...prev, [reportingCheck.id]: reportDate }));
-    showToast(
-      `Đã ghi nhận báo cáo ngày ${formatDateVN(reportDate)} (${getWeekdayLabelVN(
-        reportDate
-      )}) — ${reportingCheck.khuVuc}.`
-    );
+
+    if (!prevProgress.isFullyCompleted && nextProgress.isFullyCompleted) {
+      showToast(
+        `Đã hoàn thành đủ ${nextProgress.completedDaysCount}/${nextProgress.totalDays} ngày đến ngày cuối ${formatDateVN(
+          nextProgress.lastScheduledDate
+        )} — ${reportingCheck.khuVuc} đã tự động chuyển sang mục "Hoàn Thành Công Việc"!`,
+        true
+      );
+    } else {
+      showToast(
+        `Đã ghi nhận báo cáo ngày ${formatDateVN(reportDate)} (${getWeekdayLabelVN(
+          reportDate
+        )}) — ${reportingCheck.khuVuc} (${nextProgress.completedDaysCount}/${nextProgress.totalDays} ngày xong).`
+      );
+    }
     setReportingCheck(null);
+  };
+
+  const handleEnableBrowserPopup = async () => {
+    const perm = await requestBrowserNotificationPermission();
+    if (perm === 'granted') {
+      setMorningCheckPopupEnabled(true);
+      triggerMorningCheckPopupReminder({ force: true });
+      showToast('Đã bật thông báo Popup Web trên trình duyệt cho Công việc đầu ngày.');
+    } else if (perm === 'denied') {
+      showToast(
+        'Trình duyệt đang chặn Popup hệ thống. Thông báo popup góc màn hình trong ứng dụng vẫn hoạt động bình thường.'
+      );
+    }
   };
 
   const handleConfirmDelete = () => {
@@ -812,44 +888,192 @@ export const MorningChecksTab: React.FC = () => {
         </div>
       </div>
 
+      {/* Web Popup Notification Control Strip for Công Việc Đầu Ngày */}
+      <div className="rounded-2xl bg-slate-900/85 border border-cyan-500/25 px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+        <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+          <span
+            className={`p-2 rounded-xl border shrink-0 ${
+              morningCheckPopupEnabled
+                ? 'bg-cyan-500/15 border-cyan-500/35 text-cyan-300'
+                : 'bg-slate-800 border-slate-700 text-slate-400'
+            }`}
+          >
+            {morningCheckPopupEnabled ? (
+              <BellRing className="w-4 h-4" />
+            ) : (
+              <BellOff className="w-4 h-4" />
+            )}
+          </span>
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-slate-100">
+                Thông Báo Popup Web (Công Việc Đầu Ngày)
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                  morningCheckPopupEnabled
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                    : 'bg-slate-800 text-slate-400 border-slate-700'
+                }`}
+              >
+                {morningCheckPopupEnabled ? 'Đang bật tự động' : 'Đang tắt'}
+              </span>
+              {browserNotificationPermission === 'granted' && (
+                <span className="px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px] font-bold">
+                  Popup Trình Duyệt: Đã bật
+                </span>
+              )}
+              {browserNotificationPermission === 'denied' && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-semibold">
+                  Trình duyệt chặn popup OS (dùng popup góc web)
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-400 leading-snug">
+              Tự động hiện popup nhắc khi có khu vực được giao hôm nay, khi đến hạn báo cáo và khi hoàn tất đủ báo cáo đến ngày cuối.
+              {stats.myTodayPending > 0 && (
+                <span className="text-amber-300 font-semibold">
+                  {' '}
+                  • Hôm nay bạn còn {stats.myTodayPending} khu vực chưa báo cáo.
+                </span>
+              )}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {browserNotificationPermission === 'default' && (
+            <button
+              type="button"
+              onClick={() => void handleEnableBrowserPopup()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition shadow-sm"
+            >
+              <BellRing className="w-3.5 h-3.5" />
+              <span>Bật Popup Trình Duyệt</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              const res = triggerMorningCheckPopupReminder({ force: true });
+              showToast(res.message);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-500/35 text-xs font-semibold transition"
+          >
+            <Bell className="w-3.5 h-3.5" />
+            <span>Nhắc / Thử Popup</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !morningCheckPopupEnabled;
+              setMorningCheckPopupEnabled(next);
+              showToast(
+                next
+                  ? 'Đã bật nhắc việc Popup Web tự động cho Công việc đầu ngày.'
+                  : 'Đã tạm tắt nhắc việc Popup Web tự động cho Công việc đầu ngày.'
+              );
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition ${
+              morningCheckPopupEnabled
+                ? 'bg-emerald-950/50 hover:bg-emerald-900/50 text-emerald-300 border-emerald-500/40'
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+            }`}
+          >
+            {morningCheckPopupEnabled ? 'Tắt tự động' : 'Bật tự động'}
+          </button>
+        </div>
+      </div>
+
       {/* Feedback Toast */}
       {toastMsg && (
-        <div className="px-4 py-3 rounded-xl bg-emerald-950/70 border border-emerald-500/40 text-emerald-200 text-xs font-semibold flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+        <div className="px-4 py-3 rounded-xl bg-emerald-950/70 border border-emerald-500/40 text-emerald-200 text-xs font-semibold flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>{toastMsg}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setToastMsg(null)}
-            className="text-emerald-300 hover:text-white"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {toastShowCompletedAction && workSection !== 'COMPLETED' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setWorkSection('COMPLETED');
+                  setFilterStatus('Tất cả');
+                  setToastMsg(null);
+                  setToastShowCompletedAction(false);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                <span>Xem Hoàn Thành Công Việc</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setToastMsg(null);
+                setToastShowCompletedAction(false);
+              }}
+              className="text-emerald-300 hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       )}
 
       {/* KPI Metrics Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
+        <button
+          type="button"
+          onClick={() => {
+            setWorkSection('ALL');
+            setFilterStatus('Tất cả');
+          }}
+          className={`text-left p-4 rounded-xl bg-slate-900/80 border space-y-1 transition ${
+            workSection === 'ALL' ? 'border-cyan-400 ring-1 ring-cyan-500/30' : 'border-slate-800 hover:border-slate-700'
+          }`}
+        >
           <div className="text-xs text-slate-400">Tổng Lịch Kiểm Tra</div>
           <div className="text-2xl font-extrabold text-white tabular-nums">{stats.total}</div>
           <div className="text-[11px] text-slate-400">
             Đến ngày: {formatDateVN(latestDateInData)}
           </div>
-        </div>
-        <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
-          <div className="text-xs text-slate-400">Đã Hoàn Thành Đủ Ngày</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setWorkSection('COMPLETED');
+            setFilterStatus('Tất cả');
+          }}
+          className={`text-left p-4 rounded-xl bg-slate-900/80 border space-y-1 transition ${
+            workSection === 'COMPLETED'
+              ? 'border-emerald-400 ring-1 ring-emerald-500/35'
+              : 'border-slate-800 hover:border-emerald-500/40'
+          }`}
+        >
+          <div className="text-xs text-slate-400">Hoàn Thành Công Việc</div>
           <div className="text-2xl font-extrabold text-emerald-400 tabular-nums">
             {stats.completed}
           </div>
-          <div className="text-[11px] text-slate-400">Hoàn tất toàn bộ lịch tuần/ngày</div>
-        </div>
-        <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
+          <div className="text-[11px] text-slate-400">Đã báo cáo đủ đến ngày cuối</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setWorkSection('ACTIVE');
+            setFilterStatus('Tất cả');
+          }}
+          className={`text-left p-4 rounded-xl bg-slate-900/80 border space-y-1 transition ${
+            workSection === 'ACTIVE'
+              ? 'border-cyan-400 ring-1 ring-cyan-500/35'
+              : 'border-slate-800 hover:border-cyan-500/40'
+          }`}
+        >
           <div className="text-xs text-slate-400">Chờ / Đang Kiểm Tra</div>
           <div className="text-2xl font-extrabold text-cyan-400 tabular-nums">{stats.pending}</div>
           <div className="text-[11px] text-slate-400">Cần cập nhật báo cáo theo ngày</div>
-        </div>
+        </button>
         <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
           <div className="text-xs text-slate-400">Cảnh Báo / Sự Cố</div>
           <div
@@ -999,7 +1223,15 @@ export const MorningChecksTab: React.FC = () => {
 
           <select
             value={filterStatus}
-            onChange={(e) => setFilterStatus(e.target.value)}
+            onChange={(e) => {
+              const nextStatus = e.target.value;
+              setFilterStatus(nextStatus);
+              if (nextStatus === 'Đã hoàn thành') {
+                setWorkSection('COMPLETED');
+              } else if (nextStatus === 'Chờ kiểm tra' || nextStatus === 'Đang kiểm tra') {
+                setWorkSection('ACTIVE');
+              }
+            }}
             className="px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-cyan-500"
           >
             <option value="Tất cả">Tất cả trạng thái</option>
@@ -1048,18 +1280,104 @@ export const MorningChecksTab: React.FC = () => {
         </div>
       </div>
 
+      {/* Dedicated Work Section Switcher: Đang Thực Hiện vs Hoàn Thành Công Việc */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="inline-flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-900 border border-slate-800 text-xs">
+          <button
+            type="button"
+            onClick={() => {
+              setWorkSection('ACTIVE');
+              if (filterStatus === 'Đã hoàn thành') setFilterStatus('Tất cả');
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-bold transition ${
+              workSection === 'ACTIVE'
+                ? 'bg-cyan-600 text-white shadow'
+                : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5" />
+            <span>Đang Thực Hiện / Chờ Báo Cáo</span>
+            <span className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-[11px] tabular-nums">
+              {sectionCounts.active}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setWorkSection('COMPLETED');
+              if (filterStatus === 'Chờ kiểm tra' || filterStatus === 'Đang kiểm tra') {
+                setFilterStatus('Tất cả');
+              }
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-bold transition ${
+              workSection === 'COMPLETED'
+                ? 'bg-emerald-600 text-white shadow'
+                : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800'
+            }`}
+          >
+            <CheckCheck className="w-3.5 h-3.5" />
+            <span>Hoàn Thành Công Việc</span>
+            <span className="px-1.5 py-0.5 rounded bg-black/25 font-mono text-[11px] tabular-nums">
+              {sectionCounts.completed}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setWorkSection('ALL');
+              setFilterStatus('Tất cả');
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg font-bold transition ${
+              workSection === 'ALL'
+                ? 'bg-slate-700 text-white shadow'
+                : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800'
+            }`}
+          >
+            <span>Tất Cả ({sectionCounts.all})</span>
+          </button>
+        </div>
+
+        <p className="text-[11px] text-slate-400">
+          {workSection === 'COMPLETED'
+            ? 'Các công việc 3 khu vực đã cập nhật đủ báo cáo theo khoảng thời gian được giao đến ngày cuối.'
+            : 'Khi người phụ trách cập nhật đủ báo cáo đến ngày cuối, phiếu sẽ tự động chuyển sang mục Hoàn Thành Công Việc.'}
+        </p>
+      </div>
+
       {/* Inspection Cards List */}
       {filteredChecks.length === 0 ? (
-        <div className="p-10 rounded-2xl bg-slate-900/70 border border-slate-800 text-center space-y-2">
-          <Sunrise className="w-8 h-8 text-slate-500 mx-auto" />
+        <div className="p-10 rounded-2xl bg-slate-900/70 border border-slate-800 text-center space-y-2.5">
+          {workSection === 'COMPLETED' ? (
+            <CheckCheck className="w-8 h-8 text-emerald-500/70 mx-auto" />
+          ) : (
+            <Sunrise className="w-8 h-8 text-slate-500 mx-auto" />
+          )}
           <div className="text-sm font-bold text-slate-200">
-            Không có công việc kiểm tra đầu ngày phù hợp
+            {workSection === 'COMPLETED'
+              ? 'Chưa có công việc đầu ngày nào hoàn thành đủ lịch trong bộ lọc hiện tại'
+              : workSection === 'ACTIVE' && sectionCounts.completed > 0
+              ? 'Tất cả công việc trong bộ lọc này đã hoàn thành!'
+              : 'Không có công việc kiểm tra đầu ngày phù hợp'}
           </div>
           <p className="text-xs text-slate-400">
-            {onlyMyChecks
+            {workSection === 'COMPLETED'
+              ? 'Sau khi người phụ trách cập nhật đủ báo cáo cho toàn bộ các ngày được giao đến ngày cuối, công việc sẽ tự động chuyển sang mục này.'
+              : workSection === 'ACTIVE' && sectionCounts.completed > 0
+              ? `Có ${sectionCounts.completed} công việc đã hoàn tất đủ báo cáo trong mục Hoàn Thành Công Việc.`
+              : onlyMyChecks
               ? 'Hiện tại bạn không có phiếu kiểm tra nào trong bộ lọc này. Thử tắt nút "Việc Được Giao Cho Tôi" để xem toàn bộ khu vực.'
               : 'Thử thay đổi bộ lọc khu vực/ngày hoặc tạo phân công kiểm tra mới.'}
           </p>
+          {workSection === 'ACTIVE' && sectionCounts.completed > 0 && (
+            <button
+              type="button"
+              onClick={() => setWorkSection('COMPLETED')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+            >
+              <CheckCheck className="w-4 h-4" />
+              <span>Xem mục Hoàn Thành Công Việc ({sectionCounts.completed})</span>
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-4">
@@ -1067,14 +1385,13 @@ export const MorningChecksTab: React.FC = () => {
             const areaStyle = AREA_STYLE_META[item.khuVuc];
             const AreaIcon = areaStyle.icon;
             const isAssignedToMe = matchesAssignee(item.nguoiDuocGiao, currentUser);
-            const scheduledDates = getScheduledDatesForAreaCheck(item);
+            const progress = getDailyAreaCheckProgress(item, todayYmd);
+            const scheduledDates = progress.scheduledDates;
             const dayMap = getDayReportMap(item);
             const isWeeklyOrMulti =
               scheduledDates.length > 1 ||
               Boolean(item.ngayKetThuc && item.ngayKetThuc !== item.ngayKiemTra);
-            const completedDaysCount = scheduledDates.filter(
-              (d) => dayMap.get(d)?.trangThai === 'Đã hoàn thành'
-            ).length;
+            const completedDaysCount = progress.completedDaysCount;
 
             const activePreviewDay =
               (selectedPreviewDayByCheck[item.id] &&
@@ -1193,6 +1510,45 @@ export const MorningChecksTab: React.FC = () => {
                     </span>
                   </div>
                 </div>
+
+                {/* Progress / Auto-Completion Status Strip */}
+                {progress.isFullyCompleted ? (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-emerald-950/50 border border-emerald-500/35 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-bold text-emerald-300">
+                      <CheckCheck className="w-4 h-4 shrink-0" />
+                      <span>
+                        Hoàn thành công việc — Đã cập nhật đủ {progress.completedDaysCount}/
+                        {progress.totalDays} ngày đến ngày cuối{' '}
+                        {formatDateVN(progress.lastScheduledDate)}
+                      </span>
+                    </span>
+                    {item.thoiGianBaoCao && (
+                      <span className="font-mono text-[11px] text-emerald-300/80 tabular-nums">
+                        Cập nhật cuối: {item.thoiGianBaoCao}
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                      <span>
+                        Tiến độ báo cáo:{' '}
+                        <strong className="text-cyan-300 tabular-nums">
+                          {progress.completedDaysCount}/{progress.totalDays} ngày ({progress.completionPercent}%)
+                        </strong>
+                      </span>
+                      <span className="tabular-nums">
+                        Ngày cuối lịch: <strong className="text-slate-200">{formatDateVN(progress.lastScheduledDate)}</strong>
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-cyan-500 to-emerald-500 transition-all duration-300"
+                        style={{ width: `${progress.completionPercent}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
 
                 {/* Two-Column Body: Mô tả công việc & Báo cáo theo ngày */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -2337,6 +2693,28 @@ export const MorningChecksTab: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {/* Final-Day Auto-Completion Notice inside Report Modal */}
+              {(() => {
+                const currentProg = getDailyAreaCheckProgress(reportingCheck, todayYmd);
+                const willCompleteNow =
+                  !currentProg.isFullyCompleted &&
+                  reportStatus === 'Đã hoàn thành' &&
+                  currentProg.missingDates.length === 1 &&
+                  currentProg.missingDates[0] === reportDate;
+                if (!willCompleteNow) return null;
+                return (
+                  <div className="p-3 rounded-xl bg-emerald-950/55 border border-emerald-500/40 text-emerald-200 text-xs flex items-start gap-2">
+                    <CheckCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    <span>
+                      Đây là ngày báo cáo cuối cùng còn thiếu trong lịch (đến ngày cuối{' '}
+                      <strong>{formatDateVN(currentProg.lastScheduledDate)}</strong>). Sau khi lưu,
+                      công việc khu vực <strong>{reportingCheck.khuVuc}</strong> sẽ tự động chuyển
+                      sang mục <strong>Hoàn Thành Công Việc</strong>.
+                    </span>
+                  </div>
+                );
+              })()}
 
               <div className="pt-3 border-t border-slate-800 flex items-center justify-end gap-2">
                 <button

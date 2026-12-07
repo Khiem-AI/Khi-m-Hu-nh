@@ -9809,15 +9809,33 @@ export const INITIAL_EMPLOYEES: Employee[] = [
     "username": "ID1486",
     "password": "1486@cmms",
     "quyenHan": [
+      "ASSIGN_WORK",
       "MANAGE_EQUIPMENT",
       "MANAGE_PLANS",
-      "MANAGE_HISTORY",
       "MANAGE_TICKETS",
       "MANAGE_SPARE_PARTS",
       "MANAGE_WAREHOUSE",
       "MANAGE_ENERGY",
-      "MANAGE_COSTS",
-      "EXPORT_DATA"
+      "MANAGE_COSTS"
+    ],
+    "allowedViews": [
+      "dashboard",
+      "my_tasks",
+      "morning_checks",
+      "profile",
+      "equipment",
+      "utility_connectivity",
+      "compressor_runtime",
+      "maintenance",
+      "inspection_calibration",
+      "tools",
+      "tickets",
+      "projects",
+      "spare_parts",
+      "documents",
+      "energy",
+      "costs",
+      "logs"
     ],
     "anhDaiDien": "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=200&q=80",
     "ngaySinh": "1992-09-22",
@@ -9844,12 +9862,24 @@ export const INITIAL_EMPLOYEES: Employee[] = [
     "username": "ID1665",
     "password": "1665@cmms",
     "quyenHan": [
-      "VIEW_EQUIPMENT",
       "EXECUTE_PLANS",
-      "CREATE_HISTORY",
       "PROCESS_TICKETS",
-      "REQUEST_SPARE_PARTS",
-      "LOG_ENERGY"
+      "REQUEST_SPARE_PARTS"
+    ],
+    "allowedViews": [
+      "dashboard",
+      "my_tasks",
+      "morning_checks",
+      "profile",
+      "equipment",
+      "utility_connectivity",
+      "compressor_runtime",
+      "maintenance",
+      "inspection_calibration",
+      "tools",
+      "spare_parts",
+      "documents",
+      "energy"
     ],
     "anhDaiDien": "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=200&q=80",
     "ngaySinh": "1996-03-12",
@@ -9876,12 +9906,24 @@ export const INITIAL_EMPLOYEES: Employee[] = [
     "username": "ID1690",
     "password": "1690@cmms",
     "quyenHan": [
-      "VIEW_EQUIPMENT",
       "EXECUTE_PLANS",
-      "CREATE_HISTORY",
       "PROCESS_TICKETS",
-      "REQUEST_SPARE_PARTS",
-      "LOG_ENERGY"
+      "REQUEST_SPARE_PARTS"
+    ],
+    "allowedViews": [
+      "dashboard",
+      "my_tasks",
+      "morning_checks",
+      "profile",
+      "equipment",
+      "utility_connectivity",
+      "compressor_runtime",
+      "maintenance",
+      "inspection_calibration",
+      "tools",
+      "spare_parts",
+      "documents",
+      "energy"
     ],
     "anhDaiDien": "https://images.unsplash.com/photo-1492562080023-ab3db95bfbce?auto=format&fit=crop&w=200&q=80",
     "ngaySinh": "1995-11-04",
@@ -9908,12 +9950,24 @@ export const INITIAL_EMPLOYEES: Employee[] = [
     "username": "ID1798",
     "password": "1798@cmms",
     "quyenHan": [
-      "VIEW_EQUIPMENT",
       "EXECUTE_PLANS",
-      "CREATE_HISTORY",
       "PROCESS_TICKETS",
-      "REQUEST_SPARE_PARTS",
-      "LOG_ENERGY"
+      "REQUEST_SPARE_PARTS"
+    ],
+    "allowedViews": [
+      "dashboard",
+      "my_tasks",
+      "morning_checks",
+      "profile",
+      "equipment",
+      "utility_connectivity",
+      "compressor_runtime",
+      "maintenance",
+      "inspection_calibration",
+      "tools",
+      "spare_parts",
+      "documents",
+      "energy"
     ],
     "anhDaiDien": "https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&w=200&q=80",
     "ngaySinh": "1997-08-19",
@@ -9940,12 +9994,24 @@ export const INITIAL_EMPLOYEES: Employee[] = [
     "username": "ID1679",
     "password": "1679@cmms",
     "quyenHan": [
-      "VIEW_EQUIPMENT",
       "EXECUTE_PLANS",
-      "CREATE_HISTORY",
       "PROCESS_TICKETS",
-      "REQUEST_SPARE_PARTS",
-      "LOG_ENERGY"
+      "REQUEST_SPARE_PARTS"
+    ],
+    "allowedViews": [
+      "dashboard",
+      "my_tasks",
+      "morning_checks",
+      "profile",
+      "equipment",
+      "utility_connectivity",
+      "compressor_runtime",
+      "maintenance",
+      "inspection_calibration",
+      "tools",
+      "spare_parts",
+      "documents",
+      "energy"
     ],
     "anhDaiDien": "https://images.unsplash.com/photo-1522075469751-3a6694fb2f61?auto=format&fit=crop&w=200&q=80",
     "ngaySinh": "1996-12-02",
@@ -9972,12 +10038,24 @@ export const INITIAL_EMPLOYEES: Employee[] = [
     "username": "ID1570",
     "password": "1570@cmms",
     "quyenHan": [
-      "VIEW_EQUIPMENT",
       "EXECUTE_PLANS",
-      "CREATE_HISTORY",
       "PROCESS_TICKETS",
-      "REQUEST_SPARE_PARTS",
-      "LOG_ENERGY"
+      "REQUEST_SPARE_PARTS"
+    ],
+    "allowedViews": [
+      "dashboard",
+      "my_tasks",
+      "morning_checks",
+      "profile",
+      "equipment",
+      "utility_connectivity",
+      "compressor_runtime",
+      "maintenance",
+      "inspection_calibration",
+      "tools",
+      "spare_parts",
+      "documents",
+      "energy"
     ],
     "anhDaiDien": "https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=200&q=80",
     "ngaySinh": "1998-04-27",

@@ -7,6 +7,7 @@ import {
   canViewCosts,
   matchesAssignee,
   getInspectionStatus,
+  isDailyAreaCheckCompleted,
 } from '../utils/cmmsLogic';
 import {
   LayoutDashboard,
@@ -208,10 +209,13 @@ export const Navigation: React.FC<NavigationProps> = ({
       t.trangThai !== 'Hoàn thành' &&
       t.trangThai !== 'Hủy'
   ).length;
-  const myPendingCount = myPendingPlansCount + myOpenTicketsCount;
+  const myPendingMorningChecksCount = dailyAreaChecks.filter(
+    (c) => matchesAssignee(c.nguoiDuocGiao, currentUser) && !isDailyAreaCheckCompleted(c)
+  ).length;
+  const myPendingCount = myPendingPlansCount + myOpenTicketsCount + myPendingMorningChecksCount;
   const pendingMorningChecksCount = dailyAreaChecks.filter(
     (c) =>
-      c.trangThai !== 'Đã hoàn thành' &&
+      !isDailyAreaCheckCompleted(c) &&
       (isAdminLevel(currentUser) || matchesAssignee(c.nguoiDuocGiao, currentUser))
   ).length;
   const mnkDueCount = React.useMemo(() => {

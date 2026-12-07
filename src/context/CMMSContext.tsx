@@ -106,6 +106,10 @@ import {
   canApprovePurchaseRequests,
   DEFAULT_MORNING_CHECK_TEMPLATES,
   getScheduledDatesForAreaCheck,
+  getDailyAreaCheckProgress,
+  reconcileDailyAreaCheckStatus,
+  matchesAssignee,
+  formatDateVN,
 } from '../utils/cmmsLogic';
 import {
   GmailAccountInfo,
@@ -431,6 +435,12 @@ interface CMMSContextType {
   markAllWebNotificationsRead: () => void;
   clearWebNotifications: () => void;
   dismissActiveWebToast: () => void;
+  morningCheckPopupEnabled: boolean;
+  setMorningCheckPopupEnabled: (enabled: boolean) => void;
+  triggerMorningCheckPopupReminder: (options?: {
+    force?: boolean;
+    mode?: 'assigned_today' | 'all_pending_today';
+  }) => { count: number; message: string };
 
   // Theme & Appearance
   theme: 'dark' | 'light';
@@ -810,8 +820,24 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [tools, setTools] = useState<ToolItem[]>(() => loadStorage('tools', INITIAL_TOOLS));
   const [toolLogs, setToolLogs] = useState<ToolBorrowLog[]>(() => loadStorage('toolLogs', INITIAL_TOOL_LOGS));
   const [dailyAreaChecks, setDailyAreaChecks] = useState<DailyAreaCheck[]>(() =>
-    loadStorage('dailyAreaChecks', INITIAL_DAILY_AREA_CHECKS)
+    loadStorage('dailyAreaChecks', INITIAL_DAILY_AREA_CHECKS).map(reconcileDailyAreaCheckStatus)
   );
+  const [morningCheckPopupEnabled, setMorningCheckPopupEnabledState] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('cmms_morning_popup_enabled');
+      return saved === null ? true : saved !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const setMorningCheckPopupEnabled = (enabled: boolean) => {
+    setMorningCheckPopupEnabledState(enabled);
+    try {
+      localStorage.setItem('cmms_morning_popup_enabled', String(enabled));
+    } catch {
+      // ignore storage errors
+    }
+  };
   const [morningCheckTemplates, setMorningCheckTemplates] = useState<MorningCheckTemplatesMap>(() => ({
     ...DEFAULT_MORNING_CHECK_TEMPLATES,
     ...loadStorage<Partial<MorningCheckTemplatesMap>>('morningCheckTemplates', {}),
@@ -1023,13 +1049,15 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
 
-    return Array.from(byId.values()).sort((a, b) => {
-      const endCmp = (b.ngayKetThuc || b.ngayKiemTra || '').localeCompare(
-        a.ngayKetThuc || a.ngayKiemTra || ''
-      );
-      if (endCmp !== 0) return endCmp;
-      return (b.ngayKiemTra || '').localeCompare(a.ngayKiemTra || '');
-    });
+    return Array.from(byId.values())
+      .map(reconcileDailyAreaCheckStatus)
+      .sort((a, b) => {
+        const endCmp = (b.ngayKetThuc || b.ngayKiemTra || '').localeCompare(
+          a.ngayKetThuc || a.ngayKiemTra || ''
+        );
+        if (endCmp !== 0) return endCmp;
+        return (b.ngayKiemTra || '').localeCompare(a.ngayKiemTra || '');
+      });
   };
 
   const buildSyncFetchHeaders = (includeJson = true): Record<string, string> => {
@@ -4551,9 +4579,119 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!activeWebToast) return;
     const timer = window.setTimeout(() => {
       setActiveWebToast((prev) => (prev?.id === activeWebToast.id ? null : prev));
-    }, 8000);
+    }, 10000);
     return () => window.clearTimeout(timer);
   }, [activeWebToast]);
+
+  // Automatic Web Popup Reminders for Công Việc Đầu Ngày (assigned today + deadline alerts + realtime sync)
+  useEffect(() => {
+    if (!isAuthenticated || !morningCheckPopupEnabled) return;
+
+    const SEEN_STORAGE_KEY = 'cmms_morning_popup_seen_v1';
+    const readSeenMap = (): Record<string, number> => {
+      try {
+        const raw = localStorage.getItem(SEEN_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return parsed && typeof parsed === 'object' ? parsed : {};
+      } catch {
+        return {};
+      }
+    };
+    const markSeenKey = (key: string) => {
+      try {
+        const map = readSeenMap();
+        const nowTs = Date.now();
+        map[key] = nowTs;
+        // Prune keys older than 7 days
+        for (const k of Object.keys(map)) {
+          if (nowTs - (map[k] || 0) > 7 * 24 * 60 * 60 * 1000) {
+            delete map[k];
+          }
+        }
+        localStorage.setItem(SEEN_STORAGE_KEY, JSON.stringify(map));
+      } catch {
+        // ignore storage errors
+      }
+    };
+
+    const parseDeadlineMinutes = (hhmm?: string): number | null => {
+      const m = /^(\d{1,2}):(\d{2})$/.exec((hhmm || '').trim());
+      if (!m) return null;
+      const h = Number(m[1]);
+      const min = Number(m[2]);
+      if (!Number.isFinite(h) || !Number.isFinite(min) || h < 0 || h > 23 || min < 0 || min > 59) {
+        return null;
+      }
+      return h * 60 + min;
+    };
+
+    const runCheck = (isIntervalTick: boolean) => {
+      const user = currentUserRef.current;
+      if (!user) return;
+      const todayYmd = getTodayISODate();
+      const userKey = (user.maNhanVien || user.tenNhanVien || 'USER').trim().toUpperCase();
+
+      const pendingTodayForMe = dailyAreaChecksRef.current.filter((check) => {
+        if (!matchesAssignee(check.nguoiDuocGiao, user)) return false;
+        const progress = getDailyAreaCheckProgress(check, todayYmd);
+        return !progress.isFullyCompleted && progress.isTodayScheduled && !progress.isTodayCompleted;
+      });
+
+      if (pendingTodayForMe.length === 0) return;
+
+      const seenMap = readSeenMap();
+
+      // 1. Initial / newly-assigned reminder for today's pending morning checks
+      const sigIds = pendingTodayForMe
+        .map((c) => c.id)
+        .sort()
+        .join(',');
+      const assignSeenKey = `assign|${userKey}|${todayYmd}|${sigIds}`;
+      if (!seenMap[assignSeenKey]) {
+        markSeenKey(assignSeenKey);
+        const areaSummary = pendingTodayForMe
+          .map((c) => `${c.khuVuc}${c.hanHoanThanh ? ` (hạn ${c.hanHoanThanh})` : ''}`)
+          .join(', ');
+        triggerWebNotification({
+          type: 'GIAO_VIEC',
+          title: `[Công Việc Đầu Ngày] ${pendingTodayForMe.length} khu vực cần kiểm tra hôm nay (${formatDateVN(todayYmd)})`,
+          message: `Bạn được phân công kiểm tra: ${areaSummary}. Nhấn "Xem chi tiết" để cập nhật báo cáo hiện trường.`,
+          relatedId: pendingTodayForMe[0].id,
+          targetTab: 'morning_checks',
+        });
+        return;
+      }
+
+      // 2. Deadline reminder when current time reaches/passes hanHoanThanh
+      if (isIntervalTick || true) {
+        const now = new Date();
+        const nowMins = now.getHours() * 60 + now.getMinutes();
+        for (const check of pendingTodayForMe) {
+          const dueMins = parseDeadlineMinutes(check.hanHoanThanh);
+          if (dueMins === null || nowMins < dueMins) continue;
+          const deadlineKey = `deadline|${userKey}|${todayYmd}|${check.id}`;
+          if (!seenMap[deadlineKey]) {
+            markSeenKey(deadlineKey);
+            triggerWebNotification({
+              type: 'BAO_TRI_DEN_HAN',
+              title: `[Nhắc Hạn Đầu Ngày] Chưa báo cáo ${check.khuVuc} (Hạn ${check.hanHoanThanh})`,
+              message: `Công việc đầu ngày khu vực ${check.khuVuc} (${check.caLamViec} · ${formatDateVN(todayYmd)}) đã đến hạn báo cáo. Vui lòng kiểm tra và cập nhật kết quả.`,
+              relatedId: check.id,
+              targetTab: 'morning_checks',
+            });
+            break;
+          }
+        }
+      }
+    };
+
+    const initialTimer = window.setTimeout(() => runCheck(false), 1200);
+    const intervalId = window.setInterval(() => runCheck(true), 60_000);
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalId);
+    };
+  }, [isAuthenticated, morningCheckPopupEnabled, currentUser.maNhanVien, dailyAreaChecks]);
 
   const addAuditLog = (
     hanhDong: AuditLog['hanhDong'],
@@ -5881,7 +6019,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const updateDailyAreaCheck = (check: DailyAreaCheck) => {
     const latestExisting = dailyAreaChecksRef.current.find((item) => item.id === check.id);
-    const mergedCheck: DailyAreaCheck = latestExisting
+    const mergedRaw: DailyAreaCheck = latestExisting
       ? {
           ...latestExisting,
           ...check,
@@ -5891,6 +6029,7 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ),
         }
       : check;
+    const mergedCheck = reconcileDailyAreaCheckStatus(mergedRaw);
     recentLocalDailyCheckMutationsRef.current.set(mergedCheck.id, {
       item: mergedCheck,
       ts: Date.now(),
@@ -6002,46 +6141,18 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     baseReports.sort((a, b) => a.ngay.localeCompare(b.ngay));
 
-    // Roll up overall weekly/check status and worst-case result across scheduled days
-    const reportByDate = new Map(baseReports.map((r) => [r.ngay, r]));
-    const allScheduledDone =
-      scheduledDates.length > 0 &&
-      scheduledDates.every((d) => reportByDate.get(d)?.trangThai === 'Đã hoàn thành');
-    const anyStarted = baseReports.some(
-      (r) =>
-        r.trangThai === 'Đã hoàn thành' ||
-        r.trangThai === 'Đang kiểm tra' ||
-        Boolean(r.baoCaoThucTe && r.baoCaoThucTe.trim())
-    );
-    const overallStatus: DailyAreaCheckStatus = allScheduledDone
-      ? 'Đã hoàn thành'
-      : anyStarted
-      ? 'Đang kiểm tra'
-      : 'Chờ kiểm tra';
+    const prevProgress = getDailyAreaCheckProgress(existing);
 
-    const severityRank: Record<DailyAreaCheckResult, number> = {
-      'Chưa đánh giá': 0,
-      'Bình thường': 1,
-      'Cần theo dõi': 2,
-      'Có sự cố': 3,
-    };
-    let overallResult: DailyAreaCheckResult = 'Chưa đánh giá';
-    for (const r of baseReports) {
-      if ((severityRank[r.ketQua] || 0) > (severityRank[overallResult] || 0)) {
-        overallResult = r.ketQua;
-      }
-    }
-
-    const updated: DailyAreaCheck = {
+    const updated = reconcileDailyAreaCheckStatus({
       ...existing,
-      trangThai: overallStatus,
-      ketQua: overallResult,
       baoCaoThucTe: newDayReport.baoCaoThucTe,
       nguoiBaoCao: actor.tenNhanVien,
       thoiGianBaoCao: formattedTime,
       anhHienTruong: hasExplicitPhotos ? newDayReport.anhHienTruong : existing.anhHienTruong,
       baoCaoTheoNgay: baseReports,
-    };
+    });
+    const nextProgress = getDailyAreaCheckProgress(updated);
+
     recentLocalDailyCheckMutationsRef.current.set(updated.id, {
       item: updated,
       ts: Date.now(),
@@ -6051,17 +6162,37 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setDailyAreaChecks(nextChecks);
     syncDoc('daily_area_checks', updated.id, sanitizeDailyAreaCheck(updated));
     addAuditLog(
-      params.trangThai === 'Đã hoàn thành' ? 'Hoàn thành' : 'Cập nhật',
+      nextProgress.isFullyCompleted || params.trangThai === 'Đã hoàn thành'
+        ? 'Hoàn thành'
+        : 'Cập nhật',
       'Công Việc Đầu Ngày',
       updated.khuVuc,
-      `${actor.tenNhanVien} ghi nhận báo cáo ${updated.khuVuc} ngày ${targetDate}: ${params.ketQua} — ${newDayReport.baoCaoThucTe || 'Không có ghi chú'}`
+      nextProgress.isFullyCompleted
+        ? `${actor.tenNhanVien} hoàn tất đủ ${nextProgress.completedDaysCount}/${nextProgress.totalDays} ngày kiểm tra ${updated.khuVuc} đến ngày cuối ${formatDateVN(nextProgress.lastScheduledDate)} — chuyển sang Hoàn thành công việc.`
+        : `${actor.tenNhanVien} ghi nhận báo cáo ${updated.khuVuc} ngày ${targetDate}: ${params.ketQua} — ${newDayReport.baoCaoThucTe || 'Không có ghi chú'}`
     );
 
-    if (params.ketQua === 'Có sự cố' || params.ketQua === 'Cần theo dõi') {
+    if (!prevProgress.isFullyCompleted && nextProgress.isFullyCompleted) {
       triggerWebNotification({
         type: 'BAO_CAO_HOAN_THANH',
-        title: `[Kiểm Tra Đầu Ngày] ${updated.khuVuc} (${targetDate}) — ${params.ketQua}`,
-        message: `${actor.tenNhanVien} vừa báo cáo ${updated.khuVuc} (${targetDate} · ${updated.caLamViec}): ${params.baoCaoThucTe || params.ketQua}`,
+        title: `[Hoàn Thành Đầu Ngày] ${updated.khuVuc} (${nextProgress.completedDaysCount}/${nextProgress.totalDays} ngày)`,
+        message: `${actor.tenNhanVien} đã cập nhật đủ báo cáo đến ngày cuối ${formatDateVN(nextProgress.lastScheduledDate)}. Công việc đã tự động chuyển sang mục Hoàn thành công việc.`,
+        relatedId: updated.id,
+        targetTab: 'morning_checks',
+      });
+    } else if (params.ketQua === 'Có sự cố' || params.ketQua === 'Cần theo dõi') {
+      triggerWebNotification({
+        type: 'BAO_CAO_HOAN_THANH',
+        title: `[Cảnh Báo Đầu Ngày] ${updated.khuVuc} (${formatDateVN(targetDate)}) — ${params.ketQua}`,
+        message: `${actor.tenNhanVien} vừa báo cáo ${updated.khuVuc} (${formatDateVN(targetDate)} · ${updated.caLamViec}): ${newDayReport.baoCaoThucTe || params.ketQua}`,
+        relatedId: updated.id,
+        targetTab: 'morning_checks',
+      });
+    } else {
+      triggerWebNotification({
+        type: 'BAO_CAO_HOAN_THANH',
+        title: `[Báo Cáo Đầu Ngày] ${updated.khuVuc} (${formatDateVN(targetDate)})`,
+        message: `${actor.tenNhanVien} đã cập nhật báo cáo (${nextProgress.completedDaysCount}/${nextProgress.totalDays} ngày xong · ${params.ketQua}).`,
         relatedId: updated.id,
         targetTab: 'morning_checks',
       });
@@ -7089,6 +7220,65 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const dismissActiveWebToast = () => {
     setActiveWebToast(null);
+  };
+
+  const triggerMorningCheckPopupReminder = (options?: {
+    force?: boolean;
+    mode?: 'assigned_today' | 'all_pending_today';
+  }): { count: number; message: string } => {
+    const todayYmd = getTodayISODate();
+    const user = currentUserRef.current;
+    const mode = options?.mode || 'assigned_today';
+
+    const myPendingToday = dailyAreaChecksRef.current.filter((check) => {
+      if (!matchesAssignee(check.nguoiDuocGiao, user)) return false;
+      const p = getDailyAreaCheckProgress(check, todayYmd);
+      return !p.isFullyCompleted && p.isTodayScheduled && !p.isTodayCompleted;
+    });
+
+    const allPendingToday = dailyAreaChecksRef.current.filter((check) => {
+      const p = getDailyAreaCheckProgress(check, todayYmd);
+      return !p.isFullyCompleted && p.isTodayScheduled && !p.isTodayCompleted;
+    });
+
+    const targetList =
+      mode === 'all_pending_today'
+        ? allPendingToday
+        : myPendingToday.length > 0
+        ? myPendingToday
+        : allPendingToday;
+
+    if (targetList.length > 0) {
+      const isMine = mode !== 'all_pending_today' && myPendingToday.length > 0;
+      const summary = targetList
+        .map(
+          (c) =>
+            `${c.khuVuc} (${c.nguoiDuocGiao || 'Chưa giao'}${c.hanHoanThanh ? ` · hạn ${c.hanHoanThanh}` : ''})`
+        )
+        .join('; ');
+      const msg = isMine
+        ? `Bạn có ${targetList.length} khu vực cần kiểm tra đầu ngày hôm nay (${formatDateVN(todayYmd)}): ${summary}.`
+        : `Hôm nay (${formatDateVN(todayYmd)}) còn ${targetList.length} khu vực chưa báo cáo đầu ngày: ${summary}.`;
+      triggerWebNotification({
+        type: 'GIAO_VIEC',
+        title: `[Nhắc Công Việc Đầu Ngày] ${targetList.length} khu vực chưa báo cáo (${formatDateVN(todayYmd)})`,
+        message: msg,
+        relatedId: targetList[0].id,
+        targetTab: 'morning_checks',
+      });
+      return { count: targetList.length, message: msg };
+    }
+
+    const doneMsg = `Tất cả công việc kiểm tra đầu ngày hôm nay (${formatDateVN(todayYmd)}) đã được cập nhật đầy đủ!`;
+    if (options?.force) {
+      triggerWebNotification({
+        type: 'BAO_CAO_HOAN_THANH',
+        title: `[Công Việc Đầu Ngày] Popup Web đang hoạt động (${formatDateVN(todayYmd)})`,
+        message: doneMsg,
+        targetTab: 'morning_checks',
+      });
+    }
+    return { count: 0, message: doneMsg };
   };
 
   const getVietnamTodayYMD = (): string => {
@@ -8346,6 +8536,9 @@ export const CMMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         markAllWebNotificationsRead,
         clearWebNotifications,
         dismissActiveWebToast,
+        morningCheckPopupEnabled,
+        setMorningCheckPopupEnabled,
+        triggerMorningCheckPopupReminder,
         addEquipment,
         updateEquipment,
         deleteEquipment,

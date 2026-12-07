@@ -6,6 +6,7 @@ import {
   MaintenanceHistory,
   MaintenanceWorkType,
   Employee,
+  UserRole,
   APP_VIEW_OPTIONS,
   FacilityProject,
   InspectionCycle,
@@ -400,18 +401,169 @@ export function canApprovePurchaseRequests(user?: Employee | null): boolean {
   return true;
 }
 
+export const DEFAULT_ENGINEER_VIEWS = [
+  'dashboard',
+  'my_tasks',
+  'morning_checks',
+  'profile',
+  'equipment',
+  'utility_connectivity',
+  'compressor_runtime',
+  'maintenance',
+  'inspection_calibration',
+  'tools',
+  'tickets',
+  'projects',
+  'spare_parts',
+  'documents',
+  'energy',
+  'costs',
+  'logs',
+] as const;
+
+export const DEFAULT_ENGINEER_RULES = [
+  'ASSIGN_WORK',
+  'MANAGE_EQUIPMENT',
+  'MANAGE_PLANS',
+  'MANAGE_TICKETS',
+  'MANAGE_SPARE_PARTS',
+  'MANAGE_WAREHOUSE',
+  'MANAGE_ENERGY',
+  'MANAGE_COSTS',
+] as const;
+
+export const DEFAULT_TECHNICIAN_VIEWS = [
+  'dashboard',
+  'my_tasks',
+  'morning_checks',
+  'profile',
+  'equipment',
+  'utility_connectivity',
+  'compressor_runtime',
+  'maintenance',
+  'inspection_calibration',
+  'tools',
+  'spare_parts',
+  'documents',
+  'energy',
+] as const;
+
+export const DEFAULT_TECHNICIAN_RULES = [
+  'EXECUTE_PLANS',
+  'PROCESS_TICKETS',
+  'REQUEST_SPARE_PARTS',
+] as const;
+
+export const ALL_PERMISSION_RULES = [
+  'ALL',
+  'ASSIGN_WORK',
+  'MANAGE_EQUIPMENT',
+  'MANAGE_PLANS',
+  'MANAGE_TICKETS',
+  'MANAGE_SPARE_PARTS',
+  'MANAGE_WAREHOUSE',
+  'MANAGE_ENERGY',
+  'MANAGE_COSTS',
+  'MANAGE_EMPLOYEES',
+  'EXECUTE_PLANS',
+  'PROCESS_TICKETS',
+  'REQUEST_SPARE_PARTS',
+] as const;
+
+/**
+ * Returns the default allowed view IDs for a role before any Admin-level overrides.
+ * - Admin / Owner / Quản trị viên / ID1460: 22/22 views
+ * - Director / Người quản lý / Trưởng phòng Kỹ thuật: all non-admin views (20/22)
+ * - Kỹ sư thiết bị: 17/22 views (baseline)
+ * - Kỹ thuật viên / Nhân viên vận hành: 13/22 views (baseline)
+ */
+export function getDefaultAllowedViewsForRole(role: UserRole, empCode?: string): string[] {
+  const isRoleAdmin =
+    role === 'Owner' ||
+    role === 'Admin' ||
+    role === 'Quản trị viên' ||
+    empCode?.trim().toUpperCase() === 'ID1460';
+  if (isRoleAdmin) {
+    return APP_VIEW_OPTIONS.map((v) => v.id);
+  }
+  if (
+    role === 'Director' ||
+    role === 'Người quản lý' ||
+    role === 'Trưởng phòng Kỹ thuật'
+  ) {
+    return APP_VIEW_OPTIONS.filter(
+      (v) => !(ADMIN_ONLY_VIEWS as readonly string[]).includes(v.id)
+    ).map((v) => v.id);
+  }
+  if (role === 'Kỹ sư thiết bị') {
+    return [...DEFAULT_ENGINEER_VIEWS];
+  }
+  return [...DEFAULT_TECHNICIAN_VIEWS];
+}
+
+/**
+ * Returns the default action permission rules for a role before any Admin-level overrides.
+ */
+export function getDefaultRulesForRole(role: UserRole, empCode?: string): string[] {
+  const isRoleAdmin =
+    role === 'Owner' ||
+    role === 'Admin' ||
+    role === 'Quản trị viên' ||
+    empCode?.trim().toUpperCase() === 'ID1460';
+  if (isRoleAdmin) {
+    return [
+      'ALL',
+      'ASSIGN_WORK',
+      'MANAGE_EQUIPMENT',
+      'MANAGE_PLANS',
+      'MANAGE_TICKETS',
+      'MANAGE_SPARE_PARTS',
+      'MANAGE_WAREHOUSE',
+      'MANAGE_ENERGY',
+      'MANAGE_COSTS',
+      'MANAGE_EMPLOYEES',
+    ];
+  }
+  if (
+    role === 'Director' ||
+    role === 'Người quản lý' ||
+    role === 'Trưởng phòng Kỹ thuật'
+  ) {
+    return [
+      'ASSIGN_WORK',
+      'MANAGE_EQUIPMENT',
+      'MANAGE_PLANS',
+      'MANAGE_TICKETS',
+      'MANAGE_SPARE_PARTS',
+      'MANAGE_WAREHOUSE',
+      'MANAGE_ENERGY',
+      'MANAGE_COSTS',
+      'MANAGE_EMPLOYEES',
+    ];
+  }
+  if (role === 'Kỹ sư thiết bị') {
+    return [...DEFAULT_ENGINEER_RULES];
+  }
+  return [...DEFAULT_TECHNICIAN_RULES];
+}
+
 /**
  * Returns the effective list of tab/view IDs an employee is authorized to see.
+ * Respects Admin-saved allowedViews & explicit DENY_* overrides.
  */
 export function getEffectiveAllowedViews(user?: Employee | null): string[] {
   const allViewIds = APP_VIEW_OPTIONS.map((v) => v.id);
   const adminAccess = isAdminLevel(user);
   const costAccess = canViewCosts(user);
   const filterRestrictedViews = (views: string[]) =>
-    views.filter(
-      (id) =>
-        (adminAccess || !(ADMIN_ONLY_VIEWS as readonly string[]).includes(id)) &&
-        (costAccess || !(COST_RESTRICTED_VIEWS as readonly string[]).includes(id))
+    Array.from(
+      new Set(
+        views.filter(
+          (id) =>
+            (adminAccess || !(ADMIN_ONLY_VIEWS as readonly string[]).includes(id)) &&
+            (costAccess || !(COST_RESTRICTED_VIEWS as readonly string[]).includes(id))
+        )
+      )
     );
 
   if (!user) return ['dashboard'];
@@ -419,62 +571,46 @@ export function getEffectiveAllowedViews(user?: Employee | null): string[] {
     return allViewIds;
   }
   if (Array.isArray(user.allowedViews) && user.allowedViews.length > 0) {
-    const resolved = user.allowedViews.includes('profile')
-      ? [...user.allowedViews]
-      : [...user.allowedViews, 'profile'];
-    if (
-      !resolved.includes('morning_checks') &&
-      !(user.quyenHan || []).includes('DENY_MORNING_CHECKS')
-    ) {
+    const rules = user.quyenHan || [];
+    const resolved = [...user.allowedViews];
+    if (!resolved.includes('profile') && !rules.includes('DENY_PROFILE')) {
+      resolved.push('profile');
+    }
+    if (!resolved.includes('morning_checks') && !rules.includes('DENY_MORNING_CHECKS')) {
       resolved.push('morning_checks');
     }
-    if (
-      !resolved.includes('utility_connectivity') &&
-      !(user.quyenHan || []).includes('DENY_UTILITY_CONNECTIVITY')
-    ) {
+    if (!resolved.includes('utility_connectivity') && !rules.includes('DENY_UTILITY_CONNECTIVITY')) {
       resolved.push('utility_connectivity');
     }
-    if (
-      !resolved.includes('compressor_runtime') &&
-      !(user.quyenHan || []).includes('DENY_COMPRESSOR_RUNTIME')
-    ) {
+    if (!resolved.includes('compressor_runtime') && !rules.includes('DENY_COMPRESSOR_RUNTIME')) {
       resolved.push('compressor_runtime');
     }
+    const isManagementRole =
+      user.chucVu === 'Director' ||
+      user.chucVu === 'Người quản lý' ||
+      user.chucVu === 'Trưởng phòng Kỹ thuật';
     if (
+      isManagementRole &&
       costAccess &&
       !resolved.includes('monthly_report') &&
-      !(user.quyenHan || []).includes('DENY_MONTHLY_REPORT')
+      !rules.includes('DENY_MONTHLY_REPORT')
     ) {
       resolved.push('monthly_report');
     }
     return filterRestrictedViews(resolved);
   }
+  if (user.chucVu === 'Kỹ sư thiết bị') {
+    return filterRestrictedViews([...DEFAULT_ENGINEER_VIEWS]);
+  }
   if (
     user.chucVu === 'Director' ||
     user.chucVu === 'Người quản lý' ||
     user.chucVu === 'Trưởng phòng Kỹ thuật' ||
-    user.chucVu === 'Kỹ sư thiết bị' ||
     user.quyenHan?.includes('ALL')
   ) {
     return filterRestrictedViews(allViewIds);
   }
-  return filterRestrictedViews([
-    'dashboard',
-    'my_tasks',
-    'morning_checks',
-    'profile',
-    'equipment',
-    'utility_connectivity',
-    'compressor_runtime',
-    'maintenance',
-    'inspection_calibration',
-    'tools',
-    'tickets',
-    'projects',
-    'spare_parts',
-    'documents',
-    'energy',
-  ]);
+  return filterRestrictedViews([...DEFAULT_TECHNICIAN_VIEWS]);
 }
 
 /**
@@ -819,7 +955,7 @@ export const DEFAULT_MORNING_CHECK_TEMPLATES: MorningCheckTemplatesMap = {
   },
   'Phòng Utility': {
     khuVuc: 'Phòng Utility',
-    tieuDe: 'Kiểm tra đầu ngày hệ thống trung tâm Phòng Utility',
+    tieuDe: 'Kiểm tra đầu ngày Phòng Utility',
     moTaCongViec:
       '1. Kiểm tra thông số vận hành Chiller 01, Chiller 02, Mini Chiller: nhiệt độ nước cấp/hồi, áp suất gas, độ rung và tiếng ồn bất thường.\n2. Kiểm tra cụm bơm nước lạnh (CHWP), bơm giải nhiệt (CLWP) và tháp giải nhiệt Cooling Tower 01–02.\n3. Kiểm tra cụm máy nén khí GA90-1/2, GA75-1, máy sấy khí FD220 và áp suất khí nén đường ống chính.\n4. Kiểm tra tủ điện phân phối MSB1–MSB5, nhiệt độ thanh cái, điện áp 3 pha, máy phát điện dự phòng & hệ thống nước DI.',
     hanHoanThanh: '08:30',
@@ -885,7 +1021,7 @@ export function getScheduledDatesForAreaCheck(
   const dates: string[] = [];
   const cur = new Date(start.getTime());
   let guard = 0;
-  while (cur.getTime() <= endRaw.getTime() && guard < 31) {
+  while (cur.getTime() <= endRaw.getTime() && guard < 92) {
     if (allowedWeekdays.has(cur.getUTCDay())) {
       dates.push(formatUtcYmd(cur));
     }
@@ -893,6 +1029,155 @@ export function getScheduledDatesForAreaCheck(
     guard += 1;
   }
   return dates.length > 0 ? dates : [formatUtcYmd(start)];
+}
+
+export interface DailyAreaCheckProgress {
+  scheduledDates: string[];
+  lastScheduledDate: string;
+  totalDays: number;
+  completedDaysCount: number;
+  missingDates: string[];
+  isLastDayCompleted: boolean;
+  isFullyCompleted: boolean;
+  overallStatus: DailyAreaCheck['trangThai'];
+  overallResult: DailyAreaCheck['ketQua'];
+  isTodayScheduled: boolean;
+  isTodayCompleted: boolean;
+  completionPercent: number;
+}
+
+/**
+ * Evaluates per-day completion progress across the full assigned schedule up to the last date.
+ * A 3-area morning check transitions to 'Đã hoàn thành' automatically once every scheduled day
+ * (including the final assigned date) has a completed report submitted.
+ */
+export function getDailyAreaCheckProgress(
+  check: DailyAreaCheck,
+  referenceDateStr: string = getTodayISODate()
+): DailyAreaCheckProgress {
+  const scheduledDates = getScheduledDatesForAreaCheck(check);
+  const lastScheduledDate =
+    scheduledDates[scheduledDates.length - 1] || check.ngayKetThuc || check.ngayKiemTra || '';
+
+  const reportByDate = new Map<string, NonNullable<DailyAreaCheck['baoCaoTheoNgay']>[number]>();
+  if (Array.isArray(check.baoCaoTheoNgay)) {
+    for (const r of check.baoCaoTheoNgay) {
+      if (r?.ngay) {
+        reportByDate.set(r.ngay, r);
+      }
+    }
+  }
+
+  // Legacy single-day compatibility when baoCaoTheoNgay was not yet populated
+  if (
+    reportByDate.size === 0 &&
+    check.ngayKiemTra &&
+    (Boolean(check.baoCaoThucTe?.trim()) || check.trangThai === 'Đã hoàn thành')
+  ) {
+    reportByDate.set(check.ngayKiemTra, {
+      ngay: check.ngayKiemTra,
+      trangThai: check.trangThai,
+      ketQua: check.ketQua,
+      baoCaoThucTe: check.baoCaoThucTe || '',
+      nguoiBaoCao: check.nguoiBaoCao,
+      thoiGianBaoCao: check.thoiGianBaoCao,
+      anhHienTruong: check.anhHienTruong,
+    });
+  }
+
+  const isDayDone = (dayStr: string): boolean => {
+    const rep = reportByDate.get(dayStr);
+    if (!rep) return false;
+    if (rep.trangThai === 'Đã hoàn thành') return true;
+    // Handle legacy/imported reports that filled report content without an explicit status
+    if (!rep.trangThai && Boolean(rep.baoCaoThucTe && rep.baoCaoThucTe.trim())) return true;
+    return false;
+  };
+
+  let completedDaysCount = 0;
+  const missingDates: string[] = [];
+  for (const d of scheduledDates) {
+    if (isDayDone(d)) {
+      completedDaysCount += 1;
+    } else {
+      missingDates.push(d);
+    }
+  }
+
+  const totalDays = scheduledDates.length;
+  const isLastDayCompleted = Boolean(lastScheduledDate) && isDayDone(lastScheduledDate);
+  const isFullyCompleted =
+    (totalDays > 0 && completedDaysCount === totalDays && isLastDayCompleted) ||
+    (totalDays <= 1 && reportByDate.size === 0 && check.trangThai === 'Đã hoàn thành');
+
+  const anyStarted = Array.from(reportByDate.values()).some(
+    (r) =>
+      r.trangThai === 'Đã hoàn thành' ||
+      r.trangThai === 'Đang kiểm tra' ||
+      Boolean(r.baoCaoThucTe && r.baoCaoThucTe.trim())
+  );
+
+  const overallStatus: DailyAreaCheck['trangThai'] = isFullyCompleted
+    ? 'Đã hoàn thành'
+    : anyStarted
+    ? 'Đang kiểm tra'
+    : check.trangThai === 'Đang kiểm tra'
+    ? 'Đang kiểm tra'
+    : 'Chờ kiểm tra';
+
+  const severityRank: Record<DailyAreaCheck['ketQua'], number> = {
+    'Chưa đánh giá': 0,
+    'Bình thường': 1,
+    'Cần theo dõi': 2,
+    'Có sự cố': 3,
+  };
+  let overallResult: DailyAreaCheck['ketQua'] =
+    reportByDate.size > 0 ? 'Chưa đánh giá' : check.ketQua || 'Chưa đánh giá';
+  for (const r of reportByDate.values()) {
+    if ((severityRank[r.ketQua] || 0) > (severityRank[overallResult] || 0)) {
+      overallResult = r.ketQua;
+    }
+  }
+
+  const isTodayScheduled =
+    scheduledDates.includes(referenceDateStr) || check.ngayKiemTra === referenceDateStr;
+  const isTodayCompleted = isTodayScheduled && isDayDone(referenceDateStr);
+  const completionPercent =
+    totalDays > 0 ? Math.round((completedDaysCount / totalDays) * 100) : isFullyCompleted ? 100 : 0;
+
+  return {
+    scheduledDates,
+    lastScheduledDate,
+    totalDays,
+    completedDaysCount,
+    missingDates,
+    isLastDayCompleted,
+    isFullyCompleted,
+    overallStatus,
+    overallResult,
+    isTodayScheduled,
+    isTodayCompleted,
+    completionPercent,
+  };
+}
+
+export function isDailyAreaCheckCompleted(check: DailyAreaCheck): boolean {
+  return getDailyAreaCheckProgress(check).isFullyCompleted;
+}
+
+export function reconcileDailyAreaCheckStatus(check: DailyAreaCheck): DailyAreaCheck {
+  const progress = getDailyAreaCheckProgress(check);
+  if (
+    check.trangThai === progress.overallStatus &&
+    check.ketQua === progress.overallResult
+  ) {
+    return check;
+  }
+  return {
+    ...check,
+    trangThai: progress.overallStatus,
+    ketQua: progress.overallResult,
+  };
 }
 
 /**

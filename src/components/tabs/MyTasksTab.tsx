@@ -2,9 +2,16 @@ import React, { useMemo, useState } from 'react';
 import { useCMMS } from '../../context/CMMSContext';
 import { UI_TEXTS } from '../../config/uiTexts';
 import { Equipment, Ticket, TicketStatus } from '../../types/cmms';
-import { formatDateVN, getTodayISODate, matchesAssignee } from '../../utils/cmmsLogic';
+import {
+  formatDateVN,
+  getDailyAreaCheckProgress,
+  getTodayISODate,
+  isDailyAreaCheckCompleted,
+  matchesAssignee,
+} from '../../utils/cmmsLogic';
 import {
   AlertTriangle,
+  ArrowRight,
   Calendar,
   CheckCircle2,
   ClipboardCheck,
@@ -13,6 +20,7 @@ import {
   Edit,
   QrCode,
   Search,
+  Sunrise,
   Tag,
   User,
   Wrench,
@@ -25,7 +33,7 @@ interface MyTasksTabProps {
   onOpenTicketFromEquipment: (eq: Equipment) => void;
 }
 
-type TaskSectionFilter = 'ACTION_NEEDED' | 'PLANS' | 'TICKETS' | 'EQUIPMENT' | 'HISTORY';
+type TaskSectionFilter = 'ACTION_NEEDED' | 'MORNING' | 'PLANS' | 'TICKETS' | 'EQUIPMENT' | 'HISTORY';
 
 const PRIORITY_RANK: Record<string, number> = {
   'Khẩn cấp': 0,
@@ -54,6 +62,7 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
     maintenancePlans,
     maintenanceHistory,
     tickets,
+    dailyAreaChecks,
     updateTicket,
   } = useCMMS();
 
@@ -135,6 +144,26 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
     [myTickets]
   );
 
+  const myMorningChecks = useMemo(
+    () =>
+      dailyAreaChecks
+        .filter((c) => matchesAssignee(c.nguoiDuocGiao, currentUser))
+        .sort((a, b) =>
+          (b.ngayKetThuc || b.ngayKiemTra || '').localeCompare(a.ngayKetThuc || a.ngayKiemTra || '')
+        ),
+    [dailyAreaChecks, currentUser]
+  );
+
+  const myPendingMorningChecks = useMemo(
+    () => myMorningChecks.filter((c) => !isDailyAreaCheckCompleted(c)),
+    [myMorningChecks]
+  );
+
+  const myCompletedMorningChecks = useMemo(
+    () => myMorningChecks.filter((c) => isDailyAreaCheckCompleted(c)),
+    [myMorningChecks]
+  );
+
   const q = searchTerm.trim().toLowerCase();
 
   const filteredPlans = useMemo(() => {
@@ -185,6 +214,28 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
         h.moTaCongViec.toLowerCase().includes(q)
     );
   }, [myHistory, q]);
+
+  const filteredMorningChecks = useMemo(() => {
+    const base =
+      activeFilter === 'ACTION_NEEDED'
+        ? myPendingMorningChecks
+        : activeFilter === 'HISTORY'
+        ? myCompletedMorningChecks
+        : myMorningChecks;
+    if (!q) return base;
+    return base.filter(
+      (c) =>
+        c.khuVuc.toLowerCase().includes(q) ||
+        c.tieuDe.toLowerCase().includes(q) ||
+        c.moTaCongViec.toLowerCase().includes(q) ||
+        (c.nguoiDuocGiao || '').toLowerCase().includes(q) ||
+        (c.baoCaoThucTe || '').toLowerCase().includes(q)
+    );
+  }, [activeFilter, myPendingMorningChecks, myCompletedMorningChecks, myMorningChecks, q]);
+
+  const openMorningChecksTab = () => {
+    window.dispatchEvent(new CustomEvent('fsm:navigate-tab', { detail: 'morning_checks' }));
+  };
 
   const formatNowDateTime = () => {
     const now = new Date();
@@ -256,7 +307,17 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            Cần Xử Lý ({urgentPlans.length + openTickets.length})
+            Cần Xử Lý ({urgentPlans.length + openTickets.length + myPendingMorningChecks.length})
+          </button>
+          <button
+            onClick={() => setActiveFilter('MORNING')}
+            className={`px-3 py-1.5 rounded-lg font-bold transition ${
+              activeFilter === 'MORNING'
+                ? 'bg-sky-600 text-white shadow'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Đầu Ngày ({myMorningChecks.length})
           </button>
           <button
             onClick={() => setActiveFilter('PLANS')}
@@ -296,7 +357,7 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            Đã Làm ({myHistory.length + completedTickets.length})
+            Đã Làm ({myHistory.length + completedTickets.length + myCompletedMorningChecks.length})
           </button>
         </div>
       </div>
@@ -312,10 +373,10 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
             <AlertTriangle className="w-4 h-4 text-rose-400" />
           </div>
           <div className="text-2xl font-extrabold font-mono text-slate-100">
-            {urgentPlans.length + openTickets.length}
+            {urgentPlans.length + openTickets.length + myPendingMorningChecks.length}
           </div>
           <div className="text-[11px] text-slate-400">
-            {urgentPlans.length} bảo trì đến/quá hạn • {openTickets.length} ticket mở
+            {myPendingMorningChecks.length} đầu ngày • {urgentPlans.length} bảo trì • {openTickets.length} ticket
           </div>
         </div>
 
@@ -361,10 +422,10 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
             <CheckCircle2 className="w-4 h-4 text-cyan-400" />
           </div>
           <div className="text-2xl font-extrabold font-mono text-cyan-400">
-            {myHistory.length + completedTickets.length}
+            {myHistory.length + completedTickets.length + myCompletedMorningChecks.length}
           </div>
           <div className="text-[11px] text-slate-400">
-            {myHistory.length} bảo trì • {completedTickets.length} ticket
+            {myCompletedMorningChecks.length} đầu ngày • {myHistory.length} bảo trì • {completedTickets.length} ticket
           </div>
         </div>
       </div>
@@ -382,6 +443,124 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
           />
         </div>
       </div>
+
+      {/* Morning Checks Section (shown in ACTION_NEEDED when pending > 0, and always in MORNING) */}
+      {((activeFilter === 'ACTION_NEEDED' && filteredMorningChecks.length > 0) ||
+        activeFilter === 'MORNING') && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <Sunrise className="w-4 h-4 text-sky-400" />
+              {activeFilter === 'ACTION_NEEDED'
+                ? `Công Việc Đầu Ngày 3 Khu Vực Cần Báo Cáo (${filteredMorningChecks.length})`
+                : `Tất Cả Công Việc Đầu Ngày Được Giao (${filteredMorningChecks.length})`}
+            </h3>
+            <button
+              type="button"
+              onClick={openMorningChecksTab}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 text-sky-300 border border-sky-500/35 text-[11px] font-bold transition"
+            >
+              <span>Mở Công Việc Đầu Ngày</span>
+              <ArrowRight className="w-3 h-3" />
+            </button>
+          </div>
+
+          {filteredMorningChecks.length === 0 ? (
+            <div className="p-6 rounded-2xl bg-slate-900/70 border border-slate-800 text-center text-xs text-slate-400">
+              Không có công việc kiểm tra đầu ngày nào được giao cho tài khoản này.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-4">
+              {filteredMorningChecks.map((check) => {
+                const progress = getDailyAreaCheckProgress(check);
+                return (
+                  <div
+                    key={check.id}
+                    className={`p-3.5 sm:p-4 rounded-xl bg-slate-900 border space-y-2.5 flex flex-col justify-between transition ${
+                      progress.isFullyCompleted
+                        ? 'border-emerald-500/35'
+                        : 'border-slate-800 hover:border-sky-500/40'
+                    }`}
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-1.5 text-[11px] text-slate-400 flex-wrap">
+                            <span className="font-bold text-sky-300">{check.khuVuc}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{check.caLamViec}</span>
+                            {check.hanHoanThanh && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono text-amber-300 tabular-nums">
+                                  Hạn {check.hanHoanThanh}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <h4 className="text-sm font-bold text-slate-100 leading-snug">
+                            {check.tieuDe}
+                          </h4>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[11px] font-bold shrink-0 ${
+                            progress.isFullyCompleted
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                              : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
+                          }`}
+                        >
+                          {progress.overallStatus}
+                        </span>
+                      </div>
+
+                      <div className="text-[11px] text-slate-400 space-y-1.5 pt-2 border-t border-slate-800">
+                        <div className="flex items-center justify-between gap-2">
+                          <span>Khoảng thời gian:</span>
+                          <strong className="font-mono text-slate-200 tabular-nums">
+                            {formatDateVN(check.ngayKiemTra)}
+                            {progress.lastScheduledDate &&
+                            progress.lastScheduledDate !== check.ngayKiemTra
+                              ? ` → ${formatDateVN(progress.lastScheduledDate)}`
+                              : ''}
+                          </strong>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span>Tiến độ báo cáo:</span>
+                          <strong className="font-mono text-emerald-300 tabular-nums">
+                            {progress.completedDaysCount}/{progress.totalDays} ngày ({progress.completionPercent}%)
+                          </strong>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-sky-500 to-emerald-500"
+                            style={{ width: `${progress.completionPercent}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-400 truncate">
+                        {progress.isFullyCompleted
+                          ? `Đã xong đủ đến ${formatDateVN(progress.lastScheduledDate)}`
+                          : `Còn ${progress.missingDates.length} ngày chưa báo cáo`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={openMorningChecksTab}
+                        className="min-h-[34px] inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition whitespace-nowrap"
+                      >
+                        <span>{progress.isFullyCompleted ? 'Xem báo cáo' : 'Cập nhật báo cáo'}</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Tickets Section (shown in ACTION_NEEDED & TICKETS) */}
       {(activeFilter === 'ACTION_NEEDED' || activeFilter === 'TICKETS') && (
@@ -760,10 +939,73 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
         <div className="space-y-3">
           <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-cyan-400" />
-            Công Việc Đã Thực Hiện ({filteredHistory.length} bảo trì · {completedTickets.length} ticket)
+            Công Việc Đã Hoàn Thành ({filteredMorningChecks.length} đầu ngày · {filteredHistory.length} bảo trì · {completedTickets.length} ticket)
           </h3>
 
           <div className="space-y-2.5">
+            {filteredMorningChecks.map((check) => {
+              const progress = getDailyAreaCheckProgress(check);
+              return (
+                <div
+                  key={check.id}
+                  className="p-3.5 rounded-xl bg-slate-900 border border-emerald-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-400">
+                      <span className="inline-flex items-center gap-1 font-bold text-sky-300">
+                        <Sunrise className="w-3 h-3" />
+                        {check.khuVuc}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">
+                        {formatDateVN(check.ngayKiemTra)}
+                        {progress.lastScheduledDate &&
+                        progress.lastScheduledDate !== check.ngayKiemTra
+                          ? ` → ${formatDateVN(progress.lastScheduledDate)}`
+                          : ''}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono font-bold text-emerald-300 tabular-nums">
+                        Đủ {progress.completedDaysCount}/{progress.totalDays} ngày
+                      </span>
+                    </div>
+                    <div className="font-bold text-sm text-slate-100 leading-snug">
+                      {check.tieuDe}
+                    </div>
+                    {check.baoCaoThucTe && (
+                      <p className="text-slate-300 line-clamp-2">
+                        Báo cáo gần nhất: {check.baoCaoThucTe}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-400">
+                      <span className="inline-flex items-center gap-1">
+                        <User className="w-3 h-3 shrink-0 text-cyan-400" />
+                        <span>Phụ trách: {check.nguoiDuocGiao}</span>
+                      </span>
+                      {check.thoiGianBaoCao && (
+                        <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold font-mono tabular-nums">
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
+                          <span>Hoàn tất: {check.thoiGianBaoCao}</span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 self-start sm:self-center shrink-0">
+                    <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                      Hoàn Thành Đầu Ngày
+                    </span>
+                    <button
+                      type="button"
+                      onClick={openMorningChecksTab}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-semibold transition"
+                    >
+                      Chi tiết
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
             {filteredHistory.map((h) => (
               <div
                 key={h.id}
@@ -838,7 +1080,9 @@ export const MyTasksTab: React.FC<MyTasksTabProps> = ({
               </div>
             ))}
 
-            {filteredHistory.length === 0 && completedTickets.length === 0 && (
+            {filteredMorningChecks.length === 0 &&
+              filteredHistory.length === 0 &&
+              completedTickets.length === 0 && (
               <div className="p-6 rounded-2xl bg-slate-900/70 border border-slate-800 text-center text-xs text-slate-400">
                 Chưa có công việc hoàn thành nào được ghi nhận cho tài khoản này.
               </div>
