@@ -21,6 +21,7 @@ export const UI_TEXTS = {
     items: {
       dashboard: { label: 'Tổng Quan O&M', desc: '' },
       admin_dashboard: { label: 'Dashboard Admin', desc: '' },
+      admin_work_control: { label: 'Giám Sát Công Việc', desc: '' },
       monthly_report: { label: 'Báo Cáo Tháng', desc: '' },
       my_tasks: { label: 'Việc Được Giao', desc: '' },
       morning_checks: { label: 'Công Việc Đầu Ngày', desc: '' },
@@ -121,6 +122,10 @@ export const UI_TEXTS = {
     adminDashboard: {
       badge: 'Chỉ Dành Cho Admin',
       title: 'Dashboard Admin — Phân Tích KPI Vận Hành (OEE · MTBF · MTTR)',
+    },
+    adminWorkControl: {
+      badge: 'Chỉ Dành Cho Admin',
+      title: 'Trung Tâm Giám Sát & Điều Phối Công Việc',
     },
     employeePerformance: {
       badge: 'Chỉ Dành Cho Admin',

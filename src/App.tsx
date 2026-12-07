@@ -8,6 +8,7 @@ import { canAccessBackup, canViewCosts, getEffectiveAllowedViews, isAdminLevel }
 // Tabs
 import { DashboardTab } from './components/tabs/DashboardTab';
 import { AdminDashboardTab } from './components/tabs/AdminDashboardTab';
+import { AdminWorkControlTab } from './components/tabs/AdminWorkControlTab';
 import { MonthlyBoardReportTab } from './components/tabs/MonthlyBoardReportTab';
 import { MyTasksTab } from './components/tabs/MyTasksTab';
 import { MorningChecksTab } from './components/tabs/MorningChecksTab';
@@ -336,6 +337,17 @@ function CMMSApp() {
             <AdminDashboardTab
               onOpenMaintenanceModal={handleOpenMaintenance}
               onOpenQR={handleOpenQR}
+            />
+          )}
+
+          {activeTab === 'admin_work_control' && isAdminLevel(currentUser) && (
+            <AdminWorkControlTab
+              onNavigateTab={handleNavigateTab}
+              onOpenEditTicket={(t) => {
+                setTicketToEdit(t);
+                setIsTicketModalOpen(true);
+              }}
+              onOpenMaintenanceModal={handleOpenMaintenance}
             />
           )}
 

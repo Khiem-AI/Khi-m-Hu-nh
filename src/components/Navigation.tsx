@@ -12,6 +12,7 @@ import {
 import {
   LayoutDashboard,
   ClipboardCheck,
+  ClipboardList,
   Cpu,
   CalendarCheck,
   BadgeCheck,
@@ -223,6 +224,19 @@ export const Navigation: React.FC<NavigationProps> = ({
     return res.overdueAlerts.length + res.warningAlerts.length;
   }, [compressorRuntime]);
 
+  const adminWorkAlertCount = React.useMemo(() => {
+    const overduePlansCount = maintenancePlans.filter(
+      (p) => p.trangThai === 'Quá hạn' || p.trangThai === 'Tới hạn'
+    ).length;
+    const unreportedTicketsCount = tickets.filter(
+      (t) => t.trangThai === 'Mới tiếp nhận' || t.trangThai === 'Chờ xử lý'
+    ).length;
+    const pendingMorningCount = dailyAreaChecks.filter(
+      (c) => !isDailyAreaCheckCompleted(c)
+    ).length;
+    return overduePlansCount + unreportedTicketsCount + pendingMorningCount;
+  }, [maintenancePlans, tickets, dailyAreaChecks]);
+
   const navItems = [
     {
       id: 'dashboard',
@@ -238,6 +252,18 @@ export const Navigation: React.FC<NavigationProps> = ({
       icon: ShieldCheck,
       badge: 'Admin',
       badgeColor: 'bg-purple-500/20 text-purple-300 border border-purple-500/30',
+      adminOnly: true,
+    },
+    {
+      id: 'admin_work_control',
+      label: UI_TEXTS.navigation.items.admin_work_control.label,
+      desc: UI_TEXTS.navigation.items.admin_work_control.desc,
+      icon: ClipboardList,
+      badge: adminWorkAlertCount > 0 ? `${adminWorkAlertCount} chờ` : 'Admin',
+      badgeColor:
+        adminWorkAlertCount > 0
+          ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
+          : 'bg-purple-500/20 text-purple-300 border border-purple-500/30',
       adminOnly: true,
     },
     {

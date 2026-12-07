@@ -298,7 +298,7 @@ export function canAccessBackup(user?: Employee | null): boolean {
   );
 }
 
-export const ADMIN_ONLY_VIEWS = ['admin_dashboard', 'employee_performance'] as const;
+export const ADMIN_ONLY_VIEWS = ['admin_dashboard', 'admin_work_control', 'employee_performance'] as const;
 export const COST_RESTRICTED_VIEWS = ['costs', 'monthly_report'] as const;
 
 /**

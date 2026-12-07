@@ -338,6 +338,7 @@ export interface AppViewOption {
 export const APP_VIEW_OPTIONS: AppViewOption[] = [
   { id: 'dashboard', label: 'Tổng Quan O&M', desc: 'Bảng điều hành nhà máy' },
   { id: 'admin_dashboard', label: 'Dashboard Admin', desc: 'OEE, MTBF, MTTR & KPI vận hành' },
+  { id: 'admin_work_control', label: 'Giám Sát Công Việc', desc: 'Theo dõi việc đã giao, quá hạn & nhắc việc (Admin)' },
   { id: 'monthly_report', label: 'Báo Cáo Tháng', desc: 'Tổng hợp KPI & gửi Ban Giám Đốc' },
   { id: 'my_tasks', label: 'Việc Được Giao', desc: 'Nhiệm vụ của tôi' },
   { id: 'morning_checks', label: 'Công Việc Đầu Ngày', desc: 'Kiểm tra Vòng trong, Vòng Ngoài & Phòng Utility' },

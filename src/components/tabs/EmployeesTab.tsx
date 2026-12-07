@@ -586,7 +586,7 @@ export const EmployeesTab: React.FC = () => {
             Owner / Admin (ID1460)
           </div>
           <p className="text-[11px] text-slate-400">
-            Toàn quyền hệ thống (22/22 giao diện), sao lưu &amp; khôi phục dữ liệu, thêm/bớt quyền giao diện và quyền thao tác cho từng nhân sự.
+            Toàn quyền hệ thống ({APP_VIEW_OPTIONS.length}/{APP_VIEW_OPTIONS.length} giao diện), sao lưu &amp; khôi phục dữ liệu, thêm/bớt quyền giao diện và quyền thao tác cho từng nhân sự.
           </p>
         </div>
 
